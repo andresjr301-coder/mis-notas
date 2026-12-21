@@ -2,7 +2,6 @@ package com.drew.misnotas
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -12,17 +11,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.hypot
-
-// Ajustes de las herramientas (se mantienen mientras la app está abierta)
-object Ajustes {
-    var herramienta = 0 // 0 = lápiz, 1 = marcador, 2 = borrador
-    var color = Color.BLACK
-    val ancho = floatArrayOf(6f, 30f)
-    val alfa = intArrayOf(100, 35) // porcentaje de opacidad
-    var radioBorrador = 20f
-    var modoPixel = true
-}
 
 class MainActivity : Activity() {
     private val fondo = Color.rgb(242, 242, 247)
@@ -91,9 +79,17 @@ class MainActivity : Activity() {
     private fun abrir(nota: File) {
         abierta = nota
         val lienzo = Lienzo(this, nota)
+
         val arriba = fila()
         arriba.addView(boton("‹ Notas") { lista() }, LinearLayout.LayoutParams(0, -2, 1f))
-        arriba.addView(boton("Deshacer") { lienzo.deshacer() })
+        arriba.addView(boton("Papel") {
+            AlertDialog.Builder(this)
+                .setTitle("Papel")
+                .setItems(arrayOf("En blanco", "Con rayas", "Cuadrícula", "Puntos")) { _, i ->
+                    lienzo.cambiarPapel(i)
+                }
+                .show()
+        })
         arriba.addView(boton("Borrar") { confirmar("¿Borrar todo el dibujo?") { lienzo.borrar() } })
 
         val paleta = listOf(
@@ -112,7 +108,7 @@ class MainActivity : Activity() {
         val muestra = Muestra(this)
         val punto = View(this)
         val circulos = mutableListOf<View>()
-        val etiquetas = listOf("Lápiz", "Marcador", "Borrador").map { texto(it, 16f, Color.GRAY) }
+        val iconos = (0..5).map { Icono(this, it) }
         var panelAbierto = false
 
         fun actualizarPunto() {
@@ -121,7 +117,8 @@ class MainActivity : Activity() {
                 setColor(Ajustes.color)
                 setStroke(dp(2), Color.LTGRAY)
             }
-            punto.visibility = if (Ajustes.herramienta == 2) View.INVISIBLE else View.VISIBLE
+            punto.visibility = if (Ajustes.herramienta >= 3) View.INVISIBLE else View.VISIBLE
+            iconos.forEach { it.invalidate() }
         }
 
         fun pintarCirculos() {
@@ -153,7 +150,22 @@ class MainActivity : Activity() {
             panel.removeAllViews()
             circulos.clear()
             val h = Ajustes.herramienta
-            if (h == 2) {
+
+            if (h == 4) { // lazo
+                if (lienzo.haySeleccion) {
+                    val acciones = fila()
+                    acciones.gravity = Gravity.CENTER
+                    acciones.addView(boton("Duplicar") { lienzo.duplicarSeleccion() })
+                    acciones.addView(boton("Eliminar") { lienzo.eliminarSeleccion() })
+                    panel.addView(acciones)
+                    panel.addView(texto("Arrastra la selección para moverla", 13f, Color.GRAY))
+                } else {
+                    panel.addView(texto("Dibuja un círculo alrededor de lo que quieras mover", 14f, Color.GRAY))
+                }
+                return
+            }
+
+            if (h == 3) { // borrador
                 val modos = fila()
                 modos.gravity = Gravity.CENTER
                 listOf("Píxeles" to true, "Trazos" to false).forEach { (nombre, esPixel) ->
@@ -171,47 +183,74 @@ class MainActivity : Activity() {
                 return
             }
 
-            panel.addView(muestra, LinearLayout.LayoutParams(-1, dp(48)))
-            for (inicio in listOf(0, 6)) {
-                val renglon = fila()
-                renglon.gravity = Gravity.CENTER
-                for (i in inicio until inicio + 6) {
-                    val c = View(this)
-                    circulos.add(c)
-                    c.setOnClickListener {
-                        Ajustes.color = paleta[i]
-                        pintarCirculos()
+            // pluma, marcador y lápiz
+            panel.addView(muestra, LinearLayout.LayoutParams(-1, dp(44)))
+            val pestanas = fila()
+            pestanas.gravity = Gravity.CENTER
+            listOf("Cuadrícula", "Espectro", "Deslizadores").forEachIndexed { i, nombre ->
+                val activa = Ajustes.vistaColor == i
+                val t = texto(nombre, 14f, if (activa) amarillo else Color.GRAY)
+                t.typeface = if (activa) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                t.setPadding(dp(10), dp(8), dp(10), dp(8))
+                t.setOnClickListener { Ajustes.vistaColor = i; llenarPanel() }
+                pestanas.addView(t)
+            }
+            panel.addView(pestanas)
+
+            when (Ajustes.vistaColor) {
+                0 -> {
+                    for (inicio in listOf(0, 6)) {
+                        val renglon = fila()
+                        renglon.gravity = Gravity.CENTER
+                        for (i in inicio until inicio + 6) {
+                            val c = View(this)
+                            circulos.add(c)
+                            c.setOnClickListener {
+                                Ajustes.color = paleta[i]
+                                pintarCirculos()
+                                actualizarPunto()
+                                muestra.invalidate()
+                            }
+                            val medidas = LinearLayout.LayoutParams(dp(32), dp(32))
+                            medidas.setMargins(dp(6), dp(4), dp(6), dp(4))
+                            renglon.addView(c, medidas)
+                        }
+                        panel.addView(renglon)
+                    }
+                    pintarCirculos()
+                }
+                1 -> {
+                    val espectro = Espectro(this) { c ->
+                        Ajustes.color = c
                         actualizarPunto()
                         muestra.invalidate()
                     }
-                    val medidas = LinearLayout.LayoutParams(dp(32), dp(32))
-                    medidas.setMargins(dp(6), dp(4), dp(6), dp(4))
-                    renglon.addView(c, medidas)
+                    val medidas = LinearLayout.LayoutParams(-1, dp(110))
+                    medidas.topMargin = dp(4)
+                    panel.addView(espectro, medidas)
                 }
-                panel.addView(renglon)
-            }
-            pintarCirculos()
-
-            val hsv = FloatArray(3)
-            Color.colorToHSV(Ajustes.color, hsv)
-            var tono = hsv[0].toInt()
-            var claridad = if (hsv[2] < 1f) (hsv[2] * 50).toInt() else (50 + (1 - hsv[1]) * 50).toInt()
-            fun calcularColor() {
-                val hsvNuevo = if (claridad < 50) {
-                    floatArrayOf(tono.toFloat(), 1f, claridad / 50f)
-                } else {
-                    floatArrayOf(tono.toFloat(), 1f - (claridad - 50) / 50f, 1f)
+                else -> {
+                    val hsv = FloatArray(3)
+                    Color.colorToHSV(Ajustes.color, hsv)
+                    var tono = hsv[0].toInt()
+                    var claridad = if (hsv[2] < 1f) (hsv[2] * 50).toInt() else (50 + (1 - hsv[1]) * 50).toInt()
+                    fun calcularColor() {
+                        val nuevo = if (claridad < 50) {
+                            floatArrayOf(tono.toFloat(), 1f, claridad / 50f)
+                        } else {
+                            floatArrayOf(tono.toFloat(), 1f - (claridad - 50) / 50f, 1f)
+                        }
+                        Ajustes.color = Color.HSVToColor(nuevo)
+                        actualizarPunto()
+                        muestra.invalidate()
+                    }
+                    panel.addView(deslizador("Tono", 0, 360, tono) { tono = it; calcularColor() })
+                    panel.addView(deslizador("Claridad", 0, 100, claridad) { claridad = it; calcularColor() })
                 }
-                Ajustes.color = Color.HSVToColor(hsvNuevo)
-                pintarCirculos()
-                actualizarPunto()
-                muestra.invalidate()
             }
-            panel.addView(deslizador("Tono", 0, 360, tono) { tono = it; calcularColor() })
-            panel.addView(deslizador("Claridad", 0, 100, claridad) { claridad = it; calcularColor() })
 
-            val minA = if (h == 0) 2 else 10
-            val maxA = if (h == 0) 40 else 90
+            val minA = if (h == 1) 10 else 1
+            val maxA = if (h == 1) 90 else 24
             panel.addView(deslizador("Grosor", minA, maxA, Ajustes.ancho[h].toInt().coerceIn(minA, maxA)) {
                 Ajustes.ancho[h] = it.toFloat()
                 muestra.invalidate()
@@ -223,47 +262,71 @@ class MainActivity : Activity() {
         }
 
         fun refrescar() {
-            etiquetas.forEachIndexed { i, t ->
-                val activa = i == Ajustes.herramienta
-                t.setTextColor(if (activa) amarillo else Color.GRAY)
-                t.typeface = if (activa) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            iconos.forEachIndexed { i, ic ->
+                val activo = if (i == 5) Ajustes.regla else Ajustes.herramienta == i
+                ic.translationY = if (activo) dp(2).toFloat() else dp(18).toFloat()
             }
             actualizarPunto()
             llenarPanel()
             panel.visibility = if (panelAbierto) View.VISIBLE else View.GONE
         }
 
-        val herramientas = fila()
-        herramientas.gravity = Gravity.CENTER
-        etiquetas.forEachIndexed { i, t ->
-            t.setPadding(dp(14), dp(10), dp(14), dp(10))
-            t.setOnClickListener {
-                if (Ajustes.herramienta == i) {
-                    panelAbierto = !panelAbierto
+        // Barra flotante
+        val pildora = fila()
+        pildora.setPadding(dp(12), 0, dp(12), 0)
+        pildora.background = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(32).toFloat()
+            setStroke(dp(1), Color.rgb(220, 220, 228))
+        }
+        val deshacerV = texto("↩\uFE0E", 24f, Color.DKGRAY)
+        val rehacerV = texto("↪\uFE0E", 24f, Color.DKGRAY)
+        for (v in listOf(deshacerV, rehacerV)) {
+            v.gravity = Gravity.CENTER
+            pildora.addView(v, LinearLayout.LayoutParams(dp(36), -1))
+        }
+        deshacerV.setOnClickListener { lienzo.deshacer() }
+        rehacerV.setOnClickListener { lienzo.rehacer() }
+
+        iconos.forEachIndexed { i, ic ->
+            ic.setOnClickListener {
+                if (i == 5) {
+                    Ajustes.regla = !Ajustes.regla
+                } else if (Ajustes.herramienta == i) {
+                    if (i != 4) panelAbierto = !panelAbierto
                 } else {
                     Ajustes.herramienta = i
+                    lienzo.limpiarSeleccion()
                     panelAbierto = true
                 }
                 refrescar()
             }
-            herramientas.addView(t)
+            val medidas = LinearLayout.LayoutParams(dp(32), dp(64))
+            medidas.leftMargin = dp(2)
+            pildora.addView(ic, medidas)
         }
         punto.setOnClickListener {
-            if (Ajustes.herramienta != 2) {
+            if (Ajustes.herramienta <= 2) {
                 panelAbierto = !panelAbierto
                 refrescar()
             }
         }
-        val medidasPunto = LinearLayout.LayoutParams(dp(26), dp(26))
-        medidasPunto.leftMargin = dp(10)
-        herramientas.addView(punto, medidasPunto)
+        val medidasPunto = LinearLayout.LayoutParams(dp(28), dp(28))
+        medidasPunto.leftMargin = dp(12)
+        pildora.addView(punto, medidasPunto)
+
+        val barra = HorizontalScrollView(this)
+        barra.isHorizontalScrollBarEnabled = false
+        barra.isFillViewport = true
+        barra.addView(pildora, FrameLayout.LayoutParams(-2, dp(64), Gravity.CENTER_HORIZONTAL))
 
         lienzo.alEmpezar = {
-            if (panelAbierto) {
+            if (panelAbierto && Ajustes.herramienta != 4) {
                 panelAbierto = false
                 refrescar()
             }
         }
+        lienzo.alCambiarSeleccion = { llenarPanel() }
         refrescar()
 
         val pantalla = columna()
@@ -272,7 +335,9 @@ class MainActivity : Activity() {
         val medidasPanel = LinearLayout.LayoutParams(-1, -2)
         medidasPanel.topMargin = dp(6)
         pantalla.addView(panel, medidasPanel)
-        pantalla.addView(herramientas)
+        val medidasBarra = LinearLayout.LayoutParams(-1, -2)
+        medidasBarra.topMargin = dp(8)
+        pantalla.addView(barra, medidasBarra)
         mostrar(pantalla)
     }
 
@@ -307,207 +372,5 @@ class MainActivity : Activity() {
         marco.setBackgroundColor(fondo)
         marco.addView(contenido)
         setContentView(marco)
-    }
-}
-
-// Vista previa del trazo en el panel
-class Muestra(context: Context) : View(context) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        val h = Ajustes.herramienta
-        if (h == 2) return
-        p.color = Ajustes.color
-        p.alpha = Ajustes.alfa[h] * 255 / 100
-        p.strokeWidth = Ajustes.ancho[h]
-        canvas.drawLine(width * 0.1f, height / 2f, width * 0.9f, height / 2f, p)
-    }
-}
-
-class Trazo(val color: Int, val ancho: Float, val alfa: Int, val puntos: MutableList<PointF>)
-
-class Lienzo(context: Context, private val archivo: File) : View(context) {
-    var alEmpezar: (() -> Unit)? = null
-
-    private val trazos = mutableListOf<Trazo>()
-    private val historial = mutableListOf<List<Trazo>>()
-    private var yaGuardadoBorrado = false
-    private val densidad = context.resources.displayMetrics.density
-    private val pincel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    init {
-        setBackgroundColor(Color.WHITE)
-        if (archivo.exists()) {
-            for (linea in archivo.readLines()) {
-                val partes = linea.split("|")
-                val coordenadas = if (partes.size == 4) partes[3] else linea
-                val puntos = coordenadas.split(";").map {
-                    val (x, y) = it.split(",")
-                    PointF(x.toFloat(), y.toFloat())
-                }.toMutableList()
-                if (partes.size == 4) {
-                    trazos.add(Trazo(partes[0].toInt(), partes[1].toFloat(), partes[2].toInt(), puntos))
-                } else {
-                    trazos.add(Trazo(Color.BLACK, 6f, 255, puntos))
-                }
-            }
-        }
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        for (t in trazos) {
-            val camino = Path()
-            camino.moveTo(t.puntos[0].x, t.puntos[0].y)
-            for (p in t.puntos) camino.lineTo(p.x + 0.1f, p.y)
-            pincel.color = t.color
-            pincel.alpha = t.alfa
-            pincel.strokeWidth = t.ancho
-            canvas.drawPath(camino, pincel)
-        }
-    }
-
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        val h = Ajustes.herramienta
-        when (e.action) {
-            MotionEvent.ACTION_DOWN -> {
-                alEmpezar?.invoke()
-                yaGuardadoBorrado = false
-                if (h == 2) {
-                    borrarEn(e.x, e.y)
-                } else {
-                    historial.add(trazos.toList())
-                    val alfa = Ajustes.alfa[h] * 255 / 100
-                    trazos.add(Trazo(Ajustes.color, Ajustes.ancho[h], alfa, mutableListOf(PointF(e.x, e.y))))
-                }
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (h == 2) {
-                    for (i in 0 until e.historySize) borrarEn(e.getHistoricalX(i), e.getHistoricalY(i))
-                    borrarEn(e.x, e.y)
-                } else {
-                    val actual = trazos.lastOrNull()
-                    for (i in 0 until e.historySize) {
-                        actual?.puntos?.add(PointF(e.getHistoricalX(i), e.getHistoricalY(i)))
-                    }
-                    actual?.puntos?.add(PointF(e.x, e.y))
-                }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> guardar()
-        }
-        invalidate()
-        return true
-    }
-
-    private fun radio() = Ajustes.radioBorrador * densidad
-
-    private fun borrarEn(x: Float, y: Float) {
-        val antes = trazos.toList()
-        val nuevos = mutableListOf<Trazo>()
-        var cambio = false
-        for (t in antes) {
-            if (!toca(t, x, y)) {
-                nuevos.add(t)
-                continue
-            }
-            cambio = true
-            if (Ajustes.modoPixel) nuevos.addAll(cortar(t, x, y))
-        }
-        if (cambio) {
-            trazos.clear()
-            trazos.addAll(nuevos)
-            if (!yaGuardadoBorrado) {
-                historial.add(antes)
-                yaGuardadoBorrado = true
-            }
-        }
-    }
-
-    // Borrado por píxeles: quita los puntos cercanos y parte el trazo en pedazos
-    private fun cortar(t: Trazo, x: Float, y: Float): List<Trazo> {
-        val limite = radio() + t.ancho / 2
-        val piezas = mutableListOf<Trazo>()
-        var actual = mutableListOf<PointF>()
-        for (p in densificar(t.puntos)) {
-            if (hypot(p.x - x, p.y - y) < limite) {
-                if (actual.isNotEmpty()) {
-                    piezas.add(Trazo(t.color, t.ancho, t.alfa, actual))
-                    actual = mutableListOf()
-                }
-            } else {
-                actual.add(p)
-            }
-        }
-        if (actual.isNotEmpty()) piezas.add(Trazo(t.color, t.ancho, t.alfa, actual))
-        return piezas
-    }
-
-    // Agrega puntos intermedios para que el borrador no se salte partes del trazo
-    private fun densificar(puntos: List<PointF>): List<PointF> {
-        val resultado = mutableListOf<PointF>()
-        for (i in puntos.indices) {
-            resultado.add(puntos[i])
-            if (i < puntos.size - 1) {
-                val a = puntos[i]
-                val b = puntos[i + 1]
-                val pasos = (hypot(b.x - a.x, b.y - a.y) / 4f).toInt() + 1
-                for (k in 1 until pasos) {
-                    val f = k / pasos.toFloat()
-                    resultado.add(PointF(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f))
-                }
-            }
-        }
-        return resultado
-    }
-
-    private fun toca(t: Trazo, x: Float, y: Float): Boolean {
-        val limite = radio() + t.ancho / 2
-        val p = t.puntos
-        if (p.size == 1) return hypot(x - p[0].x, y - p[0].y) < limite
-        for (i in 1 until p.size) {
-            if (distancia(x, y, p[i - 1], p[i]) < limite) return true
-        }
-        return false
-    }
-
-    private fun distancia(px: Float, py: Float, a: PointF, b: PointF): Float {
-        val dx = b.x - a.x
-        val dy = b.y - a.y
-        val largo2 = dx * dx + dy * dy
-        var t = if (largo2 == 0f) 0f else ((px - a.x) * dx + (py - a.y) * dy) / largo2
-        t = t.coerceIn(0f, 1f)
-        return hypot(px - (a.x + t * dx), py - (a.y + t * dy))
-    }
-
-    fun deshacer() {
-        if (historial.isEmpty()) return
-        val anterior = historial.removeAt(historial.size - 1)
-        trazos.clear()
-        trazos.addAll(anterior)
-        guardar()
-        invalidate()
-    }
-
-    fun borrar() {
-        historial.add(trazos.toList())
-        trazos.clear()
-        guardar()
-        invalidate()
-    }
-
-    private fun guardar() {
-        if (trazos.isEmpty()) {
-            archivo.delete()
-        } else {
-            archivo.writeText(trazos.joinToString("\n") { t ->
-                "${t.color}|${t.ancho}|${t.alfa}|" + t.puntos.joinToString(";") { "${it.x},${it.y}" }
-            })
-        }
     }
 }
