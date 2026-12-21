@@ -12,6 +12,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.hypot
 
 class MainActivity : Activity() {
     private val fondo = Color.rgb(242, 242, 247)
@@ -85,9 +86,56 @@ class MainActivity : Activity() {
         arriba.addView(boton("Deshacer") { lienzo.deshacer() })
         arriba.addView(boton("Borrar") { confirmar("¿Borrar todo el dibujo?") { lienzo.borrar() } })
 
+        // Barra de herramientas
+        val nombres = listOf("Lápiz", "Marcador", "Borrador")
+        val etiquetas = nombres.map { texto(it, 16f, Color.GRAY) }
+        val colores = listOf(
+            Color.BLACK, Color.rgb(0, 122, 255), Color.rgb(255, 59, 48),
+            Color.rgb(52, 199, 89), Color.rgb(255, 204, 0)
+        )
+        val circulos = colores.map { View(this) }
+
+        fun resaltar() {
+            etiquetas.forEachIndexed { i, t ->
+                val activa = i == lienzo.herramienta
+                t.setTextColor(if (activa) amarillo else Color.GRAY)
+                t.typeface = if (activa) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }
+            circulos.forEachIndexed { i, c ->
+                c.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(colores[i])
+                    if (colores[i] == lienzo.color) setStroke(dp(3), Color.LTGRAY)
+                }
+            }
+        }
+
+        val herramientas = fila()
+        herramientas.gravity = Gravity.CENTER
+        etiquetas.forEachIndexed { i, t ->
+            t.setPadding(dp(14), dp(10), dp(14), dp(10))
+            t.setOnClickListener { lienzo.herramienta = i; resaltar() }
+            herramientas.addView(t)
+        }
+        val paleta = fila()
+        paleta.gravity = Gravity.CENTER
+        circulos.forEachIndexed { i, c ->
+            c.setOnClickListener {
+                lienzo.color = colores[i]
+                if (lienzo.herramienta == 2) lienzo.herramienta = 0
+                resaltar()
+            }
+            val medidas = LinearLayout.LayoutParams(dp(30), dp(30))
+            medidas.setMargins(dp(8), dp(4), dp(8), dp(8))
+            paleta.addView(c, medidas)
+        }
+        resaltar()
+
         val pantalla = columna()
         pantalla.addView(arriba)
         pantalla.addView(lienzo, LinearLayout.LayoutParams(-1, 0, 1f))
+        pantalla.addView(herramientas)
+        pantalla.addView(paleta)
         mostrar(pantalla)
     }
 
@@ -125,12 +173,18 @@ class MainActivity : Activity() {
     }
 }
 
+class Trazo(val color: Int, val ancho: Float, val alfa: Int, val puntos: MutableList<PointF>)
+
 class Lienzo(context: Context, private val archivo: File) : View(context) {
-    private val trazos = mutableListOf<MutableList<PointF>>()
+    var herramienta = 0 // 0 = lápiz, 1 = marcador, 2 = borrador
+    var color = Color.BLACK
+
+    private val trazos = mutableListOf<Trazo>()
+    private val historial = mutableListOf<List<Trazo>>()
+    private var yaGuardadoBorrado = false
+    private val radioBorrador = 20 * context.resources.displayMetrics.density
     private val pincel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.BLACK
         style = Paint.Style.STROKE
-        strokeWidth = 6f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -139,40 +193,102 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         setBackgroundColor(Color.WHITE)
         if (archivo.exists()) {
             for (linea in archivo.readLines()) {
-                trazos.add(linea.split(";").map {
+                val partes = linea.split("|")
+                val coordenadas = if (partes.size == 4) partes[3] else linea
+                val puntos = coordenadas.split(";").map {
                     val (x, y) = it.split(",")
                     PointF(x.toFloat(), y.toFloat())
-                }.toMutableList())
+                }.toMutableList()
+                if (partes.size == 4) {
+                    trazos.add(Trazo(partes[0].toInt(), partes[1].toFloat(), partes[2].toInt(), puntos))
+                } else {
+                    trazos.add(Trazo(Color.BLACK, 6f, 255, puntos))
+                }
             }
         }
     }
 
     override fun onDraw(canvas: Canvas) {
-        for (trazo in trazos) {
+        for (t in trazos) {
             val camino = Path()
-            camino.moveTo(trazo[0].x, trazo[0].y)
-            for (p in trazo) camino.lineTo(p.x + 0.1f, p.y)
+            camino.moveTo(t.puntos[0].x, t.puntos[0].y)
+            for (p in t.puntos) camino.lineTo(p.x + 0.1f, p.y)
+            pincel.color = t.color
+            pincel.alpha = t.alfa
+            pincel.strokeWidth = t.ancho
             canvas.drawPath(camino, pincel)
         }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.action) {
-            MotionEvent.ACTION_DOWN -> trazos.add(mutableListOf(PointF(e.x, e.y)))
-            MotionEvent.ACTION_MOVE -> trazos.lastOrNull()?.add(PointF(e.x, e.y))
+            MotionEvent.ACTION_DOWN -> {
+                yaGuardadoBorrado = false
+                if (herramienta == 2) {
+                    borrarEn(e.x, e.y)
+                } else {
+                    historial.add(trazos.toList())
+                    val ancho = if (herramienta == 1) 30f else 6f
+                    val alfa = if (herramienta == 1) 90 else 255
+                    trazos.add(Trazo(color, ancho, alfa, mutableListOf(PointF(e.x, e.y))))
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (herramienta == 2) {
+                    borrarEn(e.x, e.y)
+                } else {
+                    val actual = trazos.lastOrNull()
+                    for (i in 0 until e.historySize) {
+                        actual?.puntos?.add(PointF(e.getHistoricalX(i), e.getHistoricalY(i)))
+                    }
+                    actual?.puntos?.add(PointF(e.x, e.y))
+                }
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> guardar()
         }
         invalidate()
         return true
     }
 
+    private fun borrarEn(x: Float, y: Float) {
+        val antes = trazos.toList()
+        trazos.removeAll { toca(it, x, y) }
+        if (trazos.size != antes.size && !yaGuardadoBorrado) {
+            historial.add(antes)
+            yaGuardadoBorrado = true
+        }
+    }
+
+    private fun toca(t: Trazo, x: Float, y: Float): Boolean {
+        val radio = radioBorrador + t.ancho / 2
+        val p = t.puntos
+        if (p.size == 1) return hypot(x - p[0].x, y - p[0].y) < radio
+        for (i in 1 until p.size) {
+            if (distancia(x, y, p[i - 1], p[i]) < radio) return true
+        }
+        return false
+    }
+
+    private fun distancia(px: Float, py: Float, a: PointF, b: PointF): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val largo2 = dx * dx + dy * dy
+        var t = if (largo2 == 0f) 0f else ((px - a.x) * dx + (py - a.y) * dy) / largo2
+        t = t.coerceIn(0f, 1f)
+        return hypot(px - (a.x + t * dx), py - (a.y + t * dy))
+    }
+
     fun deshacer() {
-        trazos.removeLastOrNull()
+        if (historial.isEmpty()) return
+        val anterior = historial.removeAt(historial.size - 1)
+        trazos.clear()
+        trazos.addAll(anterior)
         guardar()
         invalidate()
     }
 
     fun borrar() {
+        historial.add(trazos.toList())
         trazos.clear()
         guardar()
         invalidate()
@@ -182,8 +298,8 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         if (trazos.isEmpty()) {
             archivo.delete()
         } else {
-            archivo.writeText(trazos.joinToString("\n") { trazo ->
-                trazo.joinToString(";") { "${it.x},${it.y}" }
+            archivo.writeText(trazos.joinToString("\n") { t ->
+                "${t.color}|${t.ancho}|${t.alfa}|" + t.puntos.joinToString(";") { "${it.x},${it.y}" }
             })
         }
     }
