@@ -131,18 +131,27 @@ class MainActivity : Activity() {
             }
         }
 
-        fun deslizador(titulo: String, minimo: Int, tope: Int, valor: Int, cambio: (Int) -> Unit): LinearLayout {
+        fun deslizador(
+            titulo: String, minimo: Int, tope: Int, valor: Int, unidad: String = "",
+            inicio: () -> Unit = {}, fin: () -> Unit = {}, cambio: (Int) -> Unit
+        ): LinearLayout {
+            val numero = texto("$valor$unidad", 14f, Color.GRAY)
+            numero.gravity = Gravity.END
             val barra = SeekBar(this)
             barra.max = tope - minimo
             barra.progress = valor - minimo
             barra.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, deUsuario: Boolean) { cambio(p + minimo) }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
+                override fun onProgressChanged(s: SeekBar?, p: Int, deUsuario: Boolean) {
+                    numero.text = "${p + minimo}$unidad"
+                    cambio(p + minimo)
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) { inicio() }
+                override fun onStopTrackingTouch(s: SeekBar?) { fin() }
             })
             val linea = fila()
             linea.addView(texto(titulo, 14f, Color.GRAY), LinearLayout.LayoutParams(dp(80), -2))
             linea.addView(barra, LinearLayout.LayoutParams(0, -2, 1f))
+            linea.addView(numero, LinearLayout.LayoutParams(dp(56), -2))
             return linea
         }
 
@@ -168,13 +177,46 @@ class MainActivity : Activity() {
                             .show()
                     })
                     panel.addView(acciones)
-                    panel.addView(texto("Arrastra la selección para moverla", 13f, Color.GRAY))
+
+                    panel.addView(deslizador("Tamaño", 25, 300, 100, "%",
+                        inicio = { lienzo.iniciarCambio() },
+                        fin = {
+                            lienzo.terminarCambio()
+                            panel.post { llenarPanel() }
+                        }
+                    ) { lienzo.escalarSeleccion(it) })
+
+                    if (lienzo.haySeleccionTexto) {
+                        val estilos = fila()
+                        estilos.gravity = Gravity.CENTER
+                        val actual = lienzo.estiloTexto()
+                        listOf("Negrita" to 1, "Cursiva" to 2, "Subrayado" to 4).forEach { (nombre, bit) ->
+                            val activo = (actual and bit) != 0
+                            val t = texto(nombre, 16f, if (activo) amarillo else Color.GRAY)
+                            t.typeface = when (bit) {
+                                1 -> Typeface.DEFAULT_BOLD
+                                2 -> Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
+                                else -> Typeface.DEFAULT
+                            }
+                            if (bit == 4) t.paintFlags = t.paintFlags or Paint.UNDERLINE_TEXT_FLAG
+                            t.setPadding(dp(12), dp(10), dp(12), dp(10))
+                            t.setOnClickListener {
+                                lienzo.cambiarEstilo(bit)
+                                llenarPanel()
+                            }
+                            estilos.addView(t)
+                        }
+                        panel.addView(estilos)
+                        panel.addView(deslizador("Letra", 8, 120, lienzo.tamanoTextoPt(), " pt",
+                            inicio = { lienzo.iniciarCambio() },
+                            fin = { lienzo.terminarCambio() }
+                        ) { lienzo.tamanoTexto(it) })
+                    }
                 } else {
                     panel.addView(texto("Dibuja un círculo alrededor de lo que quieras mover", 14f, Color.GRAY))
                 }
                 return
             }
-
             if (h == 3) { // borrador
                 val modos = fila()
                 modos.gravity = Gravity.CENTER
