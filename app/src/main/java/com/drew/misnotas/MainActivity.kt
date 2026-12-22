@@ -11,6 +11,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.text.InputType
 
 class MainActivity : Activity() {
     private val fondo = Color.rgb(242, 242, 247)
@@ -135,7 +136,7 @@ class MainActivity : Activity() {
             titulo: String, minimo: Int, tope: Int, valor: Int, unidad: String = "",
             inicio: () -> Unit = {}, fin: () -> Unit = {}, cambio: (Int) -> Unit
         ): LinearLayout {
-            val numero = texto("$valor$unidad", 14f, Color.GRAY)
+            val numero = texto("$valor$unidad", 15f, amarillo)
             numero.gravity = Gravity.END
             val barra = SeekBar(this)
             barra.max = tope - minimo
@@ -148,10 +149,29 @@ class MainActivity : Activity() {
                 override fun onStartTrackingTouch(s: SeekBar?) { inicio() }
                 override fun onStopTrackingTouch(s: SeekBar?) { fin() }
             })
+            numero.setOnClickListener {
+                val campo = EditText(this)
+                campo.inputType = InputType.TYPE_CLASS_NUMBER
+                campo.setText("${barra.progress + minimo}")
+                campo.selectAll()
+                AlertDialog.Builder(this)
+                    .setTitle("$titulo ($minimo a $tope$unidad)")
+                    .setView(campo)
+                    .setPositiveButton("Aceptar") { _, _ ->
+                        val v = campo.text.toString().toIntOrNull()
+                        if (v != null) {
+                            inicio()
+                            barra.progress = v.coerceIn(minimo, tope) - minimo
+                            fin()
+                        }
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
             val linea = fila()
             linea.addView(texto(titulo, 14f, Color.GRAY), LinearLayout.LayoutParams(dp(80), -2))
             linea.addView(barra, LinearLayout.LayoutParams(0, -2, 1f))
-            linea.addView(numero, LinearLayout.LayoutParams(dp(56), -2))
+            linea.addView(numero, LinearLayout.LayoutParams(dp(64), -2))
             return linea
         }
 
