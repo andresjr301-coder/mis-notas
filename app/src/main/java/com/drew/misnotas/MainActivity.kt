@@ -85,8 +85,8 @@ class MainActivity : Activity() {
         arriba.addView(boton("Papel") {
             AlertDialog.Builder(this)
                 .setTitle("Papel")
-                .setItems(arrayOf("En blanco", "Con rayas", "Cuadrícula", "Puntos")) { _, i ->
-                    lienzo.cambiarPapel(i)
+                .setItems(arrayOf("En blanco", "Con rayas", "Cuadrícula", "Puntos", "Restablecer vista")) { _, i ->
+                    if (i == 4) lienzo.restablecerVista() else lienzo.cambiarPapel(i)
                 }
                 .show()
         })
