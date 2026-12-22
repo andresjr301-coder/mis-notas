@@ -23,10 +23,19 @@ object Ajustes {
     var modoPixel = true
     var regla = false
     var vistaColor = 0
-    var papelSeAmplia = true // false: las rayas no cambian de tamaño con el zoom
+    var papelSeAmplia = true  // true: la hoja y el dibujo se amplían con el zoom
+    var grosorFijo = true     // true: el grosor del trazo no cambia con el zoom
 }
 
-class Trazo(val tipo: Int, val color: Int, val ancho: Float, val alfa: Int, val puntos: MutableList<PointF>)
+// tipo 0 pluma, 1 marcador, 2 lápiz, 9 texto digital
+class Trazo(
+    val tipo: Int,
+    val color: Int,
+    val ancho: Float,
+    val alfa: Int,
+    val puntos: MutableList<PointF>,
+    val texto: String? = null
+)
 
 class Lienzo(context: Context, private val archivo: File) : View(context) {
     var alEmpezar: (() -> Unit)? = null
@@ -71,6 +80,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
     }
+    private val textoPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val lineasPapel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(205, 212, 228)
         strokeWidth = 1.2f * d
@@ -105,12 +115,17 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                     continue
                 }
                 val partes = linea.split("|")
-                val coordenadas = if (partes.size >= 4) partes.last() else linea
+                val coordenadas = when {
+                    partes.size == 6 -> partes[4]
+                    partes.size >= 4 -> partes.last()
+                    else -> linea
+                }
                 val puntos = coordenadas.split(";").map {
                     val (x, y) = it.split(",")
                     PointF(x.toFloat(), y.toFloat())
                 }.toMutableList()
                 val t = when (partes.size) {
+                    6 -> Trazo(partes[0].toInt(), partes[1].toInt(), partes[2].toFloat(), partes[3].toInt(), puntos, partes[5])
                     5 -> Trazo(partes[0].toInt(), partes[1].toInt(), partes[2].toFloat(), partes[3].toInt(), puntos)
                     4 -> Trazo(if (partes[1].toFloat() > 20f) 1 else 0, partes[0].toInt(), partes[1].toFloat(), partes[2].toInt(), puntos)
                     else -> Trazo(0, Color.BLACK, 6f, 255, puntos)
@@ -128,6 +143,9 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         postScale(escala, escala)
         postTranslate(despX, despY)
     }
+
+    // Grosor en unidades del tablero (el texto usa su propio tamaño)
+    private fun anchoTab(t: Trazo) = if (t.tipo == 9 || !Ajustes.grosorFijo) t.ancho else t.ancho / escala
 
     fun restablecerVista() {
         escala = 1f
@@ -155,14 +173,21 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     }
 
     private fun dibujar(canvas: Canvas, t: Trazo) {
+        if (t.tipo == 9) {
+            textoPaint.color = t.color
+            textoPaint.textSize = t.ancho
+            canvas.drawText(t.texto ?: "", t.puntos[0].x, t.puntos[0].y, textoPaint)
+            return
+        }
         val camino = Path()
         camino.moveTo(t.puntos[0].x, t.puntos[0].y)
         for (p in t.puntos) camino.lineTo(p.x + 0.1f, p.y)
+        val k = if (Ajustes.grosorFijo) 1f / escala else 1f
         pincel.color = t.color
         pincel.alpha = t.alfa
-        pincel.strokeWidth = t.ancho
+        pincel.strokeWidth = anchoTab(t)
         pincel.strokeCap = if (t.tipo == 1) Paint.Cap.SQUARE else Paint.Cap.ROUND
-        pincel.pathEffect = if (t.tipo == 2) DiscretePathEffect(5f, 1.4f) else null
+        pincel.pathEffect = if (t.tipo == 2) DiscretePathEffect(5f * k, 1.4f * k) else null
         canvas.drawPath(camino, pincel)
     }
 
@@ -286,7 +311,8 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                     registrar()
                     dibujando = true
                     val alfa = Ajustes.alfa[h] * 255 / 100
-                    trazos.add(Trazo(h, Ajustes.color, Ajustes.ancho[h] / escala, alfa, mutableListOf(PointF(x, y))))
+                    val ancho = if (Ajustes.grosorFijo) Ajustes.ancho[h] else Ajustes.ancho[h] / escala
+                    trazos.add(Trazo(h, Ajustes.color, ancho, alfa, mutableListOf(PointF(x, y))))
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -411,7 +437,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     // Al mover, se trabaja con copias para no dañar el historial
     private fun copiarSeleccion() {
         val nuevas = seleccion.map { t ->
-            Trazo(t.tipo, t.color, t.ancho, t.alfa, t.puntos.map { PointF(it.x, it.y) }.toMutableList())
+            Trazo(t.tipo, t.color, t.ancho, t.alfa, t.puntos.map { PointF(it.x, it.y) }.toMutableList(), t.texto)
         }
         for (i in seleccion.indices) {
             val pos = trazos.indexOf(seleccion[i])
@@ -443,11 +469,54 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         val desplazamiento = 24 * d / escala
         val nuevas = seleccion.map { t ->
             Trazo(t.tipo, t.color, t.ancho, t.alfa,
-                t.puntos.map { PointF(it.x + desplazamiento, it.y + desplazamiento) }.toMutableList())
+                t.puntos.map { PointF(it.x + desplazamiento, it.y + desplazamiento) }.toMutableList(), t.texto)
         }
         trazos.addAll(nuevas)
         seleccion.clear()
         seleccion.addAll(nuevas)
+        alCambiarSeleccion?.invoke()
+        guardar()
+        invalidate()
+    }
+
+    // ---------- Escritura a texto ----------
+
+    fun convertirSeleccionATexto(idioma: String, avisar: (String) -> Unit) {
+        val lapices = seleccion.filter { it.tipo in 0..2 }
+        if (lapices.isEmpty()) {
+            avisar("Primero rodea tu escritura con el lazo")
+            return
+        }
+        avisar("Leyendo tu escritura…")
+        val lista = lapices.map { t -> t.puntos.map { PointF(it.x, it.y) } }
+        Reconocedor.reconocer(lista, idioma, avisar) { texto, error ->
+            if (texto.isNullOrBlank()) {
+                avisar(error ?: "No pude leer esa escritura")
+            } else {
+                colocarTexto(lapices, texto)
+            }
+        }
+    }
+
+    private fun colocarTexto(lapices: List<Trazo>, texto: String) {
+        var izq = Float.MAX_VALUE
+        var arr = Float.MAX_VALUE
+        var aba = -Float.MAX_VALUE
+        for (t in lapices) for (p in t.puntos) {
+            izq = minOf(izq, p.x)
+            arr = minOf(arr, p.y)
+            aba = maxOf(aba, p.y)
+        }
+        val tam = ((aba - arr) * 0.75f).coerceIn(16 * d / escala, 120 * d / escala)
+        val limpio = texto.replace("|", "/").replace("\n", " ")
+        textoPaint.textSize = tam
+        val largo = textoPaint.measureText(limpio)
+        val base = aba - tam * 0.2f
+        registrar()
+        trazos.removeAll(lapices)
+        trazos.add(Trazo(9, lapices[0].color, tam, 255,
+            mutableListOf(PointF(izq, base), PointF(izq + largo, base), PointF(izq, base - tam)), limpio))
+        seleccion.clear()
         alCambiarSeleccion?.invoke()
         guardar()
         invalidate()
@@ -481,7 +550,8 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     }
 
     private fun cortar(t: Trazo, x: Float, y: Float): List<Trazo> {
-        val limite = radio() + t.ancho / 2
+        if (t.tipo == 9) return emptyList() // el texto se borra completo
+        val limite = radio() + anchoTab(t) / 2
         val piezas = mutableListOf<Trazo>()
         var actual = mutableListOf<PointF>()
         for (p in densificar(t.puntos)) {
@@ -517,7 +587,14 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     }
 
     private fun toca(t: Trazo, x: Float, y: Float): Boolean {
-        val limite = radio() + t.ancho / 2
+        if (t.tipo == 9) {
+            val a = t.puntos[0]
+            val b = t.puntos[1]
+            val r = RectF(a.x, a.y - t.ancho, b.x, a.y + t.ancho * 0.25f)
+            r.inset(-radio(), -radio())
+            return r.contains(x, y)
+        }
+        val limite = radio() + anchoTab(t) / 2
         val p = t.puntos
         if (p.size == 1) return hypot(x - p[0].x, y - p[0].y) < limite
         for (i in 1 until p.size) {
@@ -577,7 +654,9 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
             archivo.delete()
         } else {
             archivo.writeText("#P|$papel\n#V|$escala|$despX|$despY\n" + trazos.joinToString("\n") { t ->
-                "${t.tipo}|${t.color}|${t.ancho}|${t.alfa}|" + t.puntos.joinToString(";") { "${it.x},${it.y}" }
+                "${t.tipo}|${t.color}|${t.ancho}|${t.alfa}|" +
+                    t.puntos.joinToString(";") { "${it.x},${it.y}" } +
+                    (if (t.texto != null) "|" + t.texto else "")
             })
         }
     }
