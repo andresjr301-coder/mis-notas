@@ -157,6 +157,16 @@ class MainActivity : Activity() {
                     acciones.gravity = Gravity.CENTER
                     acciones.addView(boton("Duplicar") { lienzo.duplicarSeleccion() })
                     acciones.addView(boton("Eliminar") { lienzo.eliminarSeleccion() })
+                    acciones.addView(boton("A Texto") {
+                        AlertDialog.Builder(this)
+                            .setTitle("Idioma de la escritura")
+                            .setItems(arrayOf("Español", "English")) { _, i ->
+                                lienzo.convertirSeleccionATexto(if (i == 0) "es" else "en-US") { mensaje ->
+                                    Toast.makeText(this, mensaje, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .show()
+                    })
                     panel.addView(acciones)
                     panel.addView(texto("Arrastra la selección para moverla", 13f, Color.GRAY))
                 } else {
