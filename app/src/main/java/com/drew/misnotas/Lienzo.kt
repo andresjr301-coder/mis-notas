@@ -64,9 +64,16 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     private var multiple = false
     private var medioX = 0f
     private var medioY = 0f
+    private var escalandoSel = false
+    private var factorSel = 1f
 
     private val detector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(g: ScaleGestureDetector): Boolean {
+            if (escalandoSel) {
+                factorSel = (factorSel * g.scaleFactor).coerceIn(0.25f, 5f)
+                escalarPorFactor(factorSel)
+                return true
+            }
             val nueva = (escala * g.scaleFactor).coerceIn(0.25f, 8f)
             val f = nueva / escala
             despX = g.focusX - (g.focusX - despX) * f
@@ -257,6 +264,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
             if (historial.isNotEmpty()) historial.removeAt(historial.size - 1)
             dibujando = false
         }
+        if (moviendo && historial.isNotEmpty()) historial.removeAt(historial.size - 1)
         lazo = null
         moviendo = false
     }
@@ -269,6 +277,11 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                 if (!multiple) {
                     multiple = true
                     cancelarEnCurso()
+                    if (Ajustes.herramienta == 4 && seleccion.isNotEmpty()) {
+                        escalandoSel = true
+                        factorSel = 1f
+                        iniciarCambio()
+                    }
                 }
                 calcularMedio(e, -1)
                 invalidate()
@@ -281,14 +294,22 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                     val ax = medioX
                     val ay = medioY
                     calcularMedio(e, -1)
-                    despX += medioX - ax
-                    despY += medioY - ay
+                    if (!escalandoSel) {
+                        despX += medioX - ax
+                        despY += medioY - ay
+                    }
                     invalidate()
                 }
                 MotionEvent.ACTION_POINTER_UP -> if (e.pointerCount - 1 >= 2) calcularMedio(e, e.actionIndex)
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     multiple = false
-                    guardar()
+                    if (escalandoSel) {
+                        escalandoSel = false
+                        terminarCambio()
+                        alCambiarSeleccion?.invoke()
+                    } else {
+                        guardar()
+                    }
                 }
             }
             return true
@@ -373,8 +394,6 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                     copiarSeleccion()
                 } else {
                     moviendo = false
-                    seleccion.clear()
-                    alCambiarSeleccion?.invoke()
                     lazo = Path().apply { moveTo(px(e.x), py(e.y)) }
                 }
             }
@@ -397,8 +416,10 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                     moviendo = false
                     guardar()
                 } else {
+                    seleccion.clear()
                     seleccionarDentro()
                     lazo = null
+                    alCambiarSeleccion?.invoke()
                 }
             }
         }
@@ -576,8 +597,9 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         centroY = r.centerY()
     }
 
-    fun escalarSeleccion(porcentaje: Int) {
-        val f = porcentaje / 100f
+    fun escalarSeleccion(porcentaje: Int) = escalarPorFactor(porcentaje / 100f)
+
+    private fun escalarPorFactor(f: Float) {
         for (i in seleccion.indices) {
             val t = seleccion[i]
             val base = bases.getOrNull(i) ?: continue
