@@ -23,7 +23,7 @@ object Ajustes {
     var modoPixel = true
     var regla = false
     var vistaColor = 0
-    var papelSeAmplia = false // false: las rayas no cambian de tamaño con el zoom
+    var papelSeAmplia = true // false: las rayas no cambian de tamaño con el zoom
 }
 
 class Trazo(val tipo: Int, val color: Int, val ancho: Float, val alfa: Int, val puntos: MutableList<PointF>)
