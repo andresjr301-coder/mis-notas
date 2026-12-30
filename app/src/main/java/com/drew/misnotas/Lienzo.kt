@@ -12,6 +12,9 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.round
 import kotlin.math.sin
+import android.os.Handler
+import android.os.Looper
+import android.view.HapticFeedbackConstants
 
 // Ajustes de las herramientas (se mantienen mientras la app está abierta)
 object Ajustes {
@@ -66,6 +69,11 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     private var medioY = 0f
     private var escalandoSel = false
     private var factorSel = 1f
+    private val manejador = Handler(Looper.getMainLooper())
+    private val alMantener = Runnable { intentarFigura() }
+    private var anclaX = 0f
+    private var anclaY = 0f
+    private var congelado = false
 
     private val detector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(g: ScaleGestureDetector): Boolean {
@@ -259,6 +267,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     }
 
     private fun cancelarEnCurso() {
+        manejador.removeCallbacks(alMantener)
         if (dibujando) {
             if (trazos.isNotEmpty()) trazos.removeAt(trazos.size - 1)
             if (historial.isNotEmpty()) historial.removeAt(historial.size - 1)
@@ -327,6 +336,9 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                     alCambiarSeleccion?.invoke()
                 }
                 yaGuardadoBorrado = false
+                congelado = false
+                anclaX = e.x
+                anclaY = e.y
                 if (h == 3) {
                     borrarEn(x, y)
                 } else {
@@ -335,13 +347,14 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                     val alfa = Ajustes.alfa[h] * 255 / 100
                     val ancho = if (Ajustes.grosorFijo) Ajustes.ancho[h] else Ajustes.ancho[h] / escala
                     trazos.add(Trazo(h, Ajustes.color, ancho, alfa, mutableListOf(PointF(x, y))))
+                    programarFigura()
                 }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (h == 3) {
                     for (i in 0 until e.historySize) borrarEn(px(e.getHistoricalX(i)), py(e.getHistoricalY(i)))
                     borrarEn(x, y)
-                } else {
+                } else if (!congelado) {
                     val actual = trazos.lastOrNull()
                     if (actual != null && dibujando) {
                         if (Ajustes.regla) {
@@ -355,10 +368,17 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                             actual.puntos.add(PointF(x, y))
                         }
                     }
+                    if (hypot(e.x - anclaX, e.y - anclaY) > 8 * d) {
+                        anclaX = e.x
+                        anclaY = e.y
+                        programarFigura()
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                manejador.removeCallbacks(alMantener)
                 dibujando = false
+                congelado = false
                 guardar()
             }
         }
@@ -646,6 +666,46 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     }
 
     fun terminarCambio() {
+        guardar()
+        invalidate()
+    }
+
+    // ---------- Figuras perfectas ----------
+
+    private fun programarFigura() {
+        manejador.removeCallbacks(alMantener)
+        if (!Ajustes.regla && Ajustes.herramienta != 3) manejador.postDelayed(alMantener, 650)
+    }
+
+    private fun intentarFigura() {
+        if (!dibujando || congelado) return
+        val actual = trazos.lastOrNull() ?: return
+        val figura = Figuras.reconocer(actual.puntos, 40 * d / escala) ?: return
+        actual.puntos.clear()
+        actual.puntos.addAll(figura)
+        congelado = true
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        invalidate()
+    }
+
+    // Inserta una figura de la galería en el centro de la pantalla, ya seleccionada
+    fun insertarFigura(id: Int) {
+        val lineas = Figuras.catalogo(id)
+        if (lineas.isEmpty()) return
+        val mitad = 90 * d / escala
+        val cx = px(width / 2f)
+        val cy = py(height / 2f)
+        registrar()
+        seleccion.clear()
+        val alfa = Ajustes.alfa[0] * 255 / 100
+        val ancho = if (Ajustes.grosorFijo) Ajustes.ancho[0] else Ajustes.ancho[0] / escala
+        for (linea in lineas) {
+            val puntos = linea.map { PointF(cx + it.x * mitad, cy + it.y * mitad) }.toMutableList()
+            val t = Trazo(0, Ajustes.color, ancho, alfa, puntos)
+            trazos.add(t)
+            seleccion.add(t)
+        }
+        alCambiarSeleccion?.invoke()
         guardar()
         invalidate()
     }
