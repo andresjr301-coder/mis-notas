@@ -3,6 +3,7 @@ package com.drew.misnotas
 import android.content.Context
 import android.graphics.*
 import android.view.View
+import android.widget.ScrollView
 
 // Dibujo en miniatura de un tipo de papel
 class MiniPapel(context: Context, private val tipo: Int) : View(context) {
@@ -83,5 +84,12 @@ class MiniFigura(context: Context, private val id: Int) : View(context) {
             }
             c.drawPath(camino, trazo)
         }
+    }
+}
+
+// Panel con altura máxima y scroll
+class PanelAcotado(context: Context, private val maximo: Int) : ScrollView(context) {
+    override fun onMeasure(anchoSpec: Int, altoSpec: Int) {
+        super.onMeasure(anchoSpec, MeasureSpec.makeMeasureSpec(maximo, MeasureSpec.AT_MOST))
     }
 }
