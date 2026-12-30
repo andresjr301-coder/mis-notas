@@ -2,6 +2,9 @@ package com.drew.misnotas
 
 import android.content.Context
 import android.graphics.*
+import android.os.Handler
+import android.os.Looper
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
@@ -12,9 +15,6 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.round
 import kotlin.math.sin
-import android.os.Handler
-import android.os.Looper
-import android.view.HapticFeedbackConstants
 
 // Ajustes de las herramientas (se mantienen mientras la app está abierta)
 object Ajustes {
@@ -28,18 +28,22 @@ object Ajustes {
     var vistaColor = 0
     var papelSeAmplia = true  // true: la hoja y el dibujo se amplían con el zoom
     var grosorFijo = true     // true: el grosor del trazo no cambia con el zoom
+    var gestosSobreSeleccion = true // true: dos dedos sobre la selección la cambian de tamaño o la giran
 }
 
 // tipo 0 pluma, 1 marcador, 2 lápiz, 9 texto digital
 class Trazo(
     val tipo: Int,
-    val color: Int,
+    var color: Int,
     var ancho: Float,
     val alfa: Int,
     val puntos: MutableList<PointF>,
     val texto: String? = null,
-    var estilo: Int = 0 // 1 negrita, 2 cursiva, 4 subrayado
+    var estilo: Int = 0,   // 1 negrita, 2 cursiva, 4 subrayado
+    var angulo: Float = 0f // giro del texto, en grados
 )
+
+private class Base(val puntos: List<PointF>, val ancho: Float, val angulo: Float)
 
 class Lienzo(context: Context, private val archivo: File) : View(context) {
     var alEmpezar: (() -> Unit)? = null
@@ -64,22 +68,43 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     private var escala = 1f
     private var despX = 0f
     private var despY = 0f
+
+    // Dos dedos
     private var multiple = false
     private var medioX = 0f
     private var medioY = 0f
-    private var escalandoSel = false
+    private var transformando = false
     private var factorSel = 1f
+    private var giroBruto = 0f
+    private var giroSel = 0f
+    private var anguloPrev = 0f
+    private var reiniciarAngulo = false
+    private var inicioMultiple = 0L
+    private var maxDedos = 0
+    private var escala0 = 1f
+    private var despX0 = 0f
+    private var despY0 = 0f
+    private var ultimoToqueDos = 0L
+
+    // Figuras perfectas
     private val manejador = Handler(Looper.getMainLooper())
     private val alMantener = Runnable { intentarFigura() }
+    private val guardarLuego = Runnable { guardar() }
     private var anclaX = 0f
     private var anclaY = 0f
     private var congelado = false
+    private var crudo: List<PointF>? = null
+
+    // Selección: tamaño, giro y color
+    private var bases: List<Base> = emptyList()
+    private var centroX = 0f
+    private var centroY = 0f
+    private var ultimoColor = 0L
 
     private val detector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(g: ScaleGestureDetector): Boolean {
-            if (escalandoSel) {
+            if (transformando) {
                 factorSel = (factorSel * g.scaleFactor).coerceIn(0.25f, 5f)
-                escalarPorFactor(factorSel)
                 return true
             }
             val nueva = (escala * g.scaleFactor).coerceIn(0.25f, 8f)
@@ -141,7 +166,10 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                     PointF(x.toFloat(), y.toFloat())
                 }.toMutableList()
                 val t = when (partes.size) {
-                    7 -> Trazo(partes[0].toInt(), partes[1].toInt(), partes[2].toFloat(), partes[3].toInt(), puntos, partes[5], partes[6].toIntOrNull() ?: 0)
+                    8 -> Trazo(partes[0].toInt(), partes[1].toInt(), partes[2].toFloat(), partes[3].toInt(), puntos,
+                        partes[5], partes[6].toIntOrNull() ?: 0, partes[7].toFloatOrNull() ?: 0f)
+                    7 -> Trazo(partes[0].toInt(), partes[1].toInt(), partes[2].toFloat(), partes[3].toInt(), puntos,
+                        partes[5], partes[6].toIntOrNull() ?: 0)
                     6 -> Trazo(partes[0].toInt(), partes[1].toInt(), partes[2].toFloat(), partes[3].toInt(), puntos, partes[5])
                     5 -> Trazo(partes[0].toInt(), partes[1].toInt(), partes[2].toFloat(), partes[3].toInt(), puntos)
                     4 -> Trazo(if (partes[1].toFloat() > 20f) 1 else 0, partes[0].toInt(), partes[1].toFloat(), partes[2].toInt(), puntos)
@@ -192,7 +220,10 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     private fun dibujar(canvas: Canvas, t: Trazo) {
         if (t.tipo == 9) {
             aplicarEstilo(t)
+            canvas.save()
+            canvas.rotate(t.angulo, t.puntos[0].x, t.puntos[0].y)
             canvas.drawText(t.texto ?: "", t.puntos[0].x, t.puntos[0].y, textoPaint)
+            canvas.restore()
             return
         }
         val camino = Path()
@@ -266,6 +297,11 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         }
     }
 
+    private fun anguloDedos(e: MotionEvent): Float {
+        if (e.pointerCount < 2) return 0f
+        return Math.toDegrees(atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
+    }
+
     private fun cancelarEnCurso() {
         manejador.removeCallbacks(alMantener)
         if (dibujando) {
@@ -274,6 +310,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
             dibujando = false
         }
         if (moviendo && historial.isNotEmpty()) historial.removeAt(historial.size - 1)
+        congelado = false
         lazo = null
         moviendo = false
     }
@@ -286,13 +323,28 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                 if (!multiple) {
                     multiple = true
                     cancelarEnCurso()
-                    if (Ajustes.herramienta == 4 && seleccion.isNotEmpty()) {
-                        escalandoSel = true
+                    inicioMultiple = e.eventTime
+                    maxDedos = 2
+                    escala0 = escala
+                    despX0 = despX
+                    despY0 = despY
+                    transformando = false
+                    calcularMedio(e, -1)
+                    if (Ajustes.herramienta == 4 && seleccion.isNotEmpty() && Ajustes.gestosSobreSeleccion &&
+                        cajaPantalla().contains(medioX, medioY)
+                    ) {
+                        transformando = true
                         factorSel = 1f
+                        giroBruto = 0f
+                        giroSel = 0f
+                        anguloPrev = anguloDedos(e)
                         iniciarCambio()
                     }
+                } else {
+                    maxDedos = maxOf(maxDedos, e.pointerCount)
+                    calcularMedio(e, -1)
+                    reiniciarAngulo = true
                 }
-                calcularMedio(e, -1)
                 invalidate()
                 return true
             }
@@ -300,24 +352,57 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         if (multiple) {
             when (e.actionMasked) {
                 MotionEvent.ACTION_MOVE -> if (e.pointerCount >= 2) {
-                    val ax = medioX
-                    val ay = medioY
-                    calcularMedio(e, -1)
-                    if (!escalandoSel) {
+                    if (transformando) {
+                        val a = anguloDedos(e)
+                        if (reiniciarAngulo) {
+                            anguloPrev = a
+                            reiniciarAngulo = false
+                        }
+                        var delta = a - anguloPrev
+                        while (delta > 180f) delta -= 360f
+                        while (delta < -180f) delta += 360f
+                        anguloPrev = a
+                        giroBruto += delta
+                        giroSel = if (abs(giroBruto) > 8f) giroBruto - (if (giroBruto > 0) 8f else -8f) else 0f
+                        transformar(factorSel, giroSel)
+                    } else {
+                        val ax = medioX
+                        val ay = medioY
+                        calcularMedio(e, -1)
                         despX += medioX - ax
                         despY += medioY - ay
                     }
                     invalidate()
                 }
-                MotionEvent.ACTION_POINTER_UP -> if (e.pointerCount - 1 >= 2) calcularMedio(e, e.actionIndex)
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (e.pointerCount - 1 >= 2) calcularMedio(e, e.actionIndex)
+                    reiniciarAngulo = true
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     multiple = false
-                    if (escalandoSel) {
-                        escalandoSel = false
-                        terminarCambio()
+                    val toque = e.actionMasked == MotionEvent.ACTION_UP && maxDedos == 2 &&
+                        e.eventTime - inicioMultiple < 300 &&
+                        hypot(despX - despX0, despY - despY0) < 12 * d &&
+                        abs(escala - escala0) < 0.02f &&
+                        (!transformando || (abs(factorSel - 1f) < 0.03f && abs(giroSel) < 1f))
+                    if (transformando) {
+                        transformando = false
+                        if (toque) {
+                            if (historial.isNotEmpty()) historial.removeAt(historial.size - 1)
+                        } else {
+                            terminarCambio()
+                        }
                         alCambiarSeleccion?.invoke()
                     } else {
                         guardar()
+                    }
+                    if (toque) {
+                        if (e.eventTime - ultimoToqueDos < 500) {
+                            ultimoToqueDos = 0
+                            deshacer()
+                        } else {
+                            ultimoToqueDos = e.eventTime
+                        }
                     }
                 }
             }
@@ -337,6 +422,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                 }
                 yaGuardadoBorrado = false
                 congelado = false
+                crudo = null
                 anclaX = e.x
                 anclaY = e.y
                 if (h == 3) {
@@ -354,24 +440,39 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
                 if (h == 3) {
                     for (i in 0 until e.historySize) borrarEn(px(e.getHistoricalX(i)), py(e.getHistoricalY(i)))
                     borrarEn(x, y)
-                } else if (!congelado) {
-                    val actual = trazos.lastOrNull()
-                    if (actual != null && dibujando) {
-                        if (Ajustes.regla) {
-                            val fin = ajustar(actual.puntos[0], x, y)
-                            while (actual.puntos.size > 1) actual.puntos.removeAt(actual.puntos.size - 1)
-                            actual.puntos.add(fin)
-                        } else {
-                            for (i in 0 until e.historySize) {
-                                actual.puntos.add(PointF(px(e.getHistoricalX(i)), py(e.getHistoricalY(i))))
-                            }
-                            actual.puntos.add(PointF(x, y))
+                } else {
+                    if (congelado && hypot(e.x - anclaX, e.y - anclaY) > 14 * d) {
+                        // Seguiste dibujando: se deshace la corrección y continúas
+                        val actual = trazos.lastOrNull()
+                        val original = crudo
+                        if (actual != null && original != null) {
+                            actual.puntos.clear()
+                            actual.puntos.addAll(original)
                         }
-                    }
-                    if (hypot(e.x - anclaX, e.y - anclaY) > 8 * d) {
+                        congelado = false
                         anclaX = e.x
                         anclaY = e.y
                         programarFigura()
+                    }
+                    if (!congelado) {
+                        val actual = trazos.lastOrNull()
+                        if (actual != null && dibujando) {
+                            if (Ajustes.regla) {
+                                val fin = ajustar(actual.puntos[0], x, y)
+                                while (actual.puntos.size > 1) actual.puntos.removeAt(actual.puntos.size - 1)
+                                actual.puntos.add(fin)
+                            } else {
+                                for (i in 0 until e.historySize) {
+                                    actual.puntos.add(PointF(px(e.getHistoricalX(i)), py(e.getHistoricalY(i))))
+                                }
+                                actual.puntos.add(PointF(x, y))
+                            }
+                        }
+                        if (hypot(e.x - anclaX, e.y - anclaY) > 8 * d) {
+                            anclaX = e.x
+                            anclaY = e.y
+                            programarFigura()
+                        }
                     }
                 }
             }
@@ -459,17 +560,25 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         alCambiarSeleccion?.invoke()
     }
 
-    private fun cajaPantalla(): RectF {
-        val r = RectF()
-        var primero = true
-        for (t in seleccion) for (p in t.puntos) {
-            if (primero) {
-                r.set(p.x, p.y, p.x, p.y)
-                primero = false
-            } else {
-                r.union(p.x, p.y)
+    private fun limitesTablero(): RectF {
+        val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+        fun incluir(x: Float, y: Float) {
+            if (x < r.left) r.left = x
+            if (x > r.right) r.right = x
+            if (y < r.top) r.top = y
+            if (y > r.bottom) r.bottom = y
+        }
+        for (t in seleccion) {
+            for (p in t.puntos) incluir(p.x, p.y)
+            if (t.tipo == 9 && t.puntos.size >= 3) {
+                incluir(t.puntos[1].x + t.puntos[2].x - t.puntos[0].x, t.puntos[1].y + t.puntos[2].y - t.puntos[0].y)
             }
         }
+        return r
+    }
+
+    private fun cajaPantalla(): RectF {
+        val r = limitesTablero()
         matriz().mapRect(r)
         val margen = 16 * d
         r.inset(-margen, -margen)
@@ -479,7 +588,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     // Al mover, se trabaja con copias para no dañar el historial
     private fun copiarSeleccion() {
         val nuevas = seleccion.map { t ->
-            Trazo(t.tipo, t.color, t.ancho, t.alfa, t.puntos.map { PointF(it.x, it.y) }.toMutableList(), t.texto, t.estilo)
+            Trazo(t.tipo, t.color, t.ancho, t.alfa, t.puntos.map { PointF(it.x, it.y) }.toMutableList(), t.texto, t.estilo, t.angulo)
         }
         for (i in seleccion.indices) {
             val pos = trazos.indexOf(seleccion[i])
@@ -511,7 +620,8 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         val desplazamiento = 24 * d / escala
         val nuevas = seleccion.map { t ->
             Trazo(t.tipo, t.color, t.ancho, t.alfa,
-                t.puntos.map { PointF(it.x + desplazamiento, it.y + desplazamiento) }.toMutableList(), t.texto, t.estilo)
+                t.puntos.map { PointF(it.x + desplazamiento, it.y + desplazamiento) }.toMutableList(),
+                t.texto, t.estilo, t.angulo)
         }
         trazos.addAll(nuevas)
         seleccion.clear()
@@ -566,11 +676,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         invalidate()
     }
 
-    // ---------- Tamaño y estilo de lo seleccionado ----------
-
-    private var bases: List<Pair<List<PointF>, Float>> = emptyList()
-    private var centroX = 0f
-    private var centroY = 0f
+    // ---------- Tamaño, giro, color y estilo de lo seleccionado ----------
 
     val haySeleccionTexto: Boolean get() = seleccion.any { it.tipo == 9 }
 
@@ -578,6 +684,8 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
 
     fun tamanoTextoPt(): Int =
         ((seleccion.firstOrNull { it.tipo == 9 }?.ancho ?: (16 * d)) / d).toInt().coerceIn(8, 120)
+
+    fun colorSeleccion(): Int = seleccion.firstOrNull()?.color ?: Ajustes.color
 
     private fun aplicarEstilo(t: Trazo) {
         textoPaint.color = t.color
@@ -592,52 +700,56 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         textoPaint.isUnderlineText = (t.estilo and 4) != 0
     }
 
+    // Recalcula la caja del texto (esquina derecha y esquina superior) según su tamaño y giro
     private fun reajustarTexto(t: Trazo) {
         aplicarEstilo(t)
         val a = t.puntos[0]
         val largo = textoPaint.measureText(t.texto ?: "")
-        t.puntos[1].set(a.x + largo, a.y)
-        t.puntos[2].set(a.x, a.y - t.ancho)
+        val r = Math.toRadians(t.angulo.toDouble())
+        val c = cos(r).toFloat()
+        val s = sin(r).toFloat()
+        t.puntos[1].set(a.x + largo * c, a.y + largo * s)
+        t.puntos[2].set(a.x + t.ancho * s, a.y - t.ancho * c)
     }
 
-    // Se llama al empezar a arrastrar un deslizador: guarda el punto de partida
+    // Se llama al empezar a cambiar tamaño o giro: guarda el punto de partida
     fun iniciarCambio() {
         if (seleccion.isEmpty()) return
         registrar()
         copiarSeleccion()
-        bases = seleccion.map { t -> Pair(t.puntos.map { PointF(it.x, it.y) }, t.ancho) }
-        val r = RectF(Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
-        for (b in bases) for (p in b.first) {
-            r.left = minOf(r.left, p.x)
-            r.top = minOf(r.top, p.y)
-            r.right = maxOf(r.right, p.x)
-            r.bottom = maxOf(r.bottom, p.y)
-        }
+        bases = seleccion.map { t -> Base(t.puntos.map { PointF(it.x, it.y) }, t.ancho, t.angulo) }
+        val r = limitesTablero()
         centroX = r.centerX()
         centroY = r.centerY()
     }
 
-    fun escalarSeleccion(porcentaje: Int) = escalarPorFactor(porcentaje / 100f)
-
-    private fun escalarPorFactor(f: Float) {
+    // Escala y gira la selección desde su centro, tomando como partida lo guardado en iniciarCambio
+    private fun transformar(f: Float, grados: Float) {
+        val rad = Math.toRadians(grados.toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
         for (i in seleccion.indices) {
             val t = seleccion[i]
             val base = bases.getOrNull(i) ?: continue
+            for (j in t.puntos.indices) {
+                val b = base.puntos[j]
+                val dx = (b.x - centroX) * f
+                val dy = (b.y - centroY) * f
+                t.puntos[j].set(centroX + dx * c - dy * s, centroY + dx * s + dy * c)
+            }
             if (t.tipo == 9) {
-                val p0 = base.first[0]
-                t.puntos[0].set(centroX + (p0.x - centroX) * f, centroY + (p0.y - centroY) * f)
-                t.ancho = base.second * f
-                reajustarTexto(t)
-            } else {
-                for (j in t.puntos.indices) {
-                    val b = base.first[j]
-                    t.puntos[j].set(centroX + (b.x - centroX) * f, centroY + (b.y - centroY) * f)
-                }
-                if (!Ajustes.grosorFijo) t.ancho = base.second * f
+                t.ancho = base.ancho * f
+                t.angulo = base.angulo + grados
+            } else if (!Ajustes.grosorFijo) {
+                t.ancho = base.ancho * f
             }
         }
         invalidate()
     }
+
+    fun escalarSeleccion(porcentaje: Int) = transformar(porcentaje / 100f, 0f)
+
+    fun rotarSeleccion(grados: Int) = transformar(1f, grados.toFloat())
 
     fun tamanoTexto(pt: Int) {
         for (t in seleccion) {
@@ -665,6 +777,21 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         invalidate()
     }
 
+    // Cambia el color de lo seleccionado. Los cambios seguidos cuentan como un solo paso de deshacer
+    fun colorearSeleccion(c: Int) {
+        if (seleccion.isEmpty()) return
+        val ahora = System.currentTimeMillis()
+        if (ahora - ultimoColor > 800) {
+            registrar()
+            copiarSeleccion()
+        }
+        ultimoColor = ahora
+        for (t in seleccion) t.color = c
+        manejador.removeCallbacks(guardarLuego)
+        manejador.postDelayed(guardarLuego, 400)
+        invalidate()
+    }
+
     fun terminarCambio() {
         guardar()
         invalidate()
@@ -681,6 +808,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         if (!dibujando || congelado) return
         val actual = trazos.lastOrNull() ?: return
         val figura = Figuras.reconocer(actual.puntos, 40 * d / escala) ?: return
+        crudo = actual.puntos.map { PointF(it.x, it.y) }
         actual.puntos.clear()
         actual.puntos.addAll(figura)
         congelado = true
@@ -709,7 +837,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
         guardar()
         invalidate()
     }
-    
+
     // ---------- Borrador ----------
 
     private fun radio() = Ajustes.radioBorrador * d / escala
@@ -777,10 +905,17 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
     private fun toca(t: Trazo, x: Float, y: Float): Boolean {
         if (t.tipo == 9) {
             val a = t.puntos[0]
-            val b = t.puntos[1]
-            val r = RectF(a.x, a.y - t.ancho, b.x, a.y + t.ancho * 0.25f)
-            r.inset(-radio(), -radio())
-            return r.contains(x, y)
+            val r = Math.toRadians(-t.angulo.toDouble())
+            val c = cos(r).toFloat()
+            val s = sin(r).toFloat()
+            val dx = x - a.x
+            val dy = y - a.y
+            val lx = a.x + dx * c - dy * s
+            val ly = a.y + dx * s + dy * c
+            val largo = hypot(t.puntos[1].x - a.x, t.puntos[1].y - a.y)
+            val caja = RectF(a.x, a.y - t.ancho, a.x + largo, a.y + t.ancho * 0.25f)
+            caja.inset(-radio(), -radio())
+            return caja.contains(lx, ly)
         }
         val limite = radio() + anchoTab(t) / 2
         val p = t.puntos
@@ -844,7 +979,7 @@ class Lienzo(context: Context, private val archivo: File) : View(context) {
             archivo.writeText("#P|$papel\n#V|$escala|$despX|$despY\n" + trazos.joinToString("\n") { t ->
                 "${t.tipo}|${t.color}|${t.ancho}|${t.alfa}|" +
                     t.puntos.joinToString(";") { "${it.x},${it.y}" } +
-                    (if (t.texto != null) "|" + t.texto + "|" + t.estilo else "")
+                    (if (t.texto != null) "|" + t.texto + "|" + t.estilo + "|" + t.angulo else "")
             })
         }
     }
