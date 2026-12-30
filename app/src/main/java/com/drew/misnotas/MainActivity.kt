@@ -105,17 +105,23 @@ class MainActivity : Activity() {
             Color.rgb(175, 82, 222), Color.rgb(255, 45, 85), Color.rgb(162, 132, 94)
         )
         val panel = columna()
-        panel.visibility = View.GONE
         panel.setPadding(dp(12), dp(8), dp(12), dp(8))
-        panel.background = GradientDrawable().apply {
+        val panelScroll = ScrollView(this)
+        panelScroll.visibility = View.GONE
+        panelScroll.background = GradientDrawable().apply {
             setColor(Color.WHITE)
             cornerRadius = dp(14).toFloat()
         }
+        panelScroll.addView(panel)
+        val medidasPanel = LinearLayout.LayoutParams(-1, -2)
+        medidasPanel.topMargin = dp(6)
+
         val muestra = Muestra(this)
         val punto = View(this)
         val circulos = mutableListOf<View>()
         val iconos = (0..5).map { Icono(this, it) }
         var panelAbierto = false
+        var leerColor: () -> Int = { Ajustes.color }
 
         fun actualizarPunto() {
             punto.background = GradientDrawable().apply {
@@ -132,7 +138,7 @@ class MainActivity : Activity() {
                 v.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(paleta[i])
-                    if (paleta[i] == Ajustes.color) setStroke(dp(3), Color.LTGRAY)
+                    if (paleta[i] == leerColor()) setStroke(dp(3), Color.LTGRAY)
                 }
             }
         }
@@ -171,10 +177,73 @@ class MainActivity : Activity() {
             return linea
         }
 
+        // Herramientas de color (cuadrícula, espectro, deslizadores). Sirven para la pluma o para la selección
+        fun agregarColor(obtener: () -> Int, poner: (Int) -> Unit, llenar: () -> Unit) {
+            leerColor = obtener
+            val pestanas = fila()
+            pestanas.gravity = Gravity.CENTER
+            listOf("Cuadrícula", "Espectro", "Deslizadores").forEachIndexed { i, nombre ->
+                val activa = Ajustes.vistaColor == i
+                val t = texto(nombre, 14f, if (activa) amarillo else Color.GRAY)
+                t.typeface = if (activa) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                t.setPadding(dp(10), dp(8), dp(10), dp(8))
+                t.setOnClickListener { Ajustes.vistaColor = i; llenar() }
+                pestanas.addView(t)
+            }
+            panel.addView(pestanas)
+
+            when (Ajustes.vistaColor) {
+                0 -> {
+                    for (inicio in listOf(0, 6)) {
+                        val renglon = fila()
+                        renglon.gravity = Gravity.CENTER
+                        for (i in inicio until inicio + 6) {
+                            val c = View(this)
+                            circulos.add(c)
+                            c.setOnClickListener {
+                                poner(paleta[i])
+                                pintarCirculos()
+                            }
+                            val medidas = LinearLayout.LayoutParams(dp(32), dp(32))
+                            medidas.setMargins(dp(6), dp(4), dp(6), dp(4))
+                            renglon.addView(c, medidas)
+                        }
+                        panel.addView(renglon)
+                    }
+                    pintarCirculos()
+                }
+                1 -> {
+                    val espectro = Espectro(this) { c -> poner(c) }
+                    val medidas = LinearLayout.LayoutParams(-1, dp(110))
+                    medidas.topMargin = dp(4)
+                    panel.addView(espectro, medidas)
+                }
+                else -> {
+                    val hsv = FloatArray(3)
+                    Color.colorToHSV(obtener(), hsv)
+                    var tono = hsv[0].toInt()
+                    var claridad = if (hsv[2] < 1f) (hsv[2] * 50).toInt() else (50 + (1 - hsv[1]) * 50).toInt()
+                    fun calcularColor() {
+                        val nuevo = if (claridad < 50) {
+                            floatArrayOf(tono.toFloat(), 1f, claridad / 50f)
+                        } else {
+                            floatArrayOf(tono.toFloat(), 1f - (claridad - 50) / 50f, 1f)
+                        }
+                        poner(Color.HSVToColor(nuevo))
+                    }
+                    panel.addView(deslizador("Tono", 0, 360, tono) { tono = it; calcularColor() })
+                    panel.addView(deslizador("Claridad", 0, 100, claridad) { claridad = it; calcularColor() })
+                }
+            }
+        }
+
         fun llenarPanel() {
             panel.removeAllViews()
             circulos.clear()
             val h = Ajustes.herramienta
+            val seleccionado = h == 4 && lienzo.haySeleccion
+            medidasPanel.height = if (seleccionado) (resources.displayMetrics.heightPixels * 0.36f).toInt() else -2
+            panelScroll.layoutParams = medidasPanel
 
             if (h == 4) { // lazo
                 if (lienzo.haySeleccion) {
@@ -195,9 +264,17 @@ class MainActivity : Activity() {
                         inicio = { lienzo.iniciarCambio() },
                         fin = {
                             lienzo.terminarCambio()
-                            panel.post { llenarPanel() }
+                            panelScroll.post { llenarPanel() }
                         }
                     ) { lienzo.escalarSeleccion(it) })
+
+                    panel.addView(deslizador("Girar", -180, 180, 0, "°",
+                        inicio = { lienzo.iniciarCambio() },
+                        fin = {
+                            lienzo.terminarCambio()
+                            panelScroll.post { llenarPanel() }
+                        }
+                    ) { lienzo.rotarSeleccion(it) })
 
                     if (lienzo.haySeleccionTexto) {
                         val estilos = fila()
@@ -225,6 +302,11 @@ class MainActivity : Activity() {
                             fin = { lienzo.terminarCambio() }
                         ) { lienzo.tamanoTexto(it) })
                     }
+
+                    val etiquetaColor = texto("Color", 14f, Color.GRAY)
+                    etiquetaColor.setPadding(0, dp(10), 0, 0)
+                    panel.addView(etiquetaColor)
+                    agregarColor({ lienzo.colorSeleccion() }, { c -> lienzo.colorearSeleccion(c) }, { llenarPanel() })
                 } else {
                     panel.addView(texto("Dibuja un círculo alrededor de lo que quieras mover", 14f, Color.GRAY))
                 }
@@ -251,69 +333,11 @@ class MainActivity : Activity() {
 
             // pluma, marcador y lápiz
             panel.addView(muestra, LinearLayout.LayoutParams(-1, dp(44)))
-            val pestanas = fila()
-            pestanas.gravity = Gravity.CENTER
-            listOf("Cuadrícula", "Espectro", "Deslizadores").forEachIndexed { i, nombre ->
-                val activa = Ajustes.vistaColor == i
-                val t = texto(nombre, 14f, if (activa) amarillo else Color.GRAY)
-                t.typeface = if (activa) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                t.setPadding(dp(10), dp(8), dp(10), dp(8))
-                t.setOnClickListener { Ajustes.vistaColor = i; llenarPanel() }
-                pestanas.addView(t)
-            }
-            panel.addView(pestanas)
-
-            when (Ajustes.vistaColor) {
-                0 -> {
-                    for (inicio in listOf(0, 6)) {
-                        val renglon = fila()
-                        renglon.gravity = Gravity.CENTER
-                        for (i in inicio until inicio + 6) {
-                            val c = View(this)
-                            circulos.add(c)
-                            c.setOnClickListener {
-                                Ajustes.color = paleta[i]
-                                pintarCirculos()
-                                actualizarPunto()
-                                muestra.invalidate()
-                            }
-                            val medidas = LinearLayout.LayoutParams(dp(32), dp(32))
-                            medidas.setMargins(dp(6), dp(4), dp(6), dp(4))
-                            renglon.addView(c, medidas)
-                        }
-                        panel.addView(renglon)
-                    }
-                    pintarCirculos()
-                }
-                1 -> {
-                    val espectro = Espectro(this) { c ->
-                        Ajustes.color = c
-                        actualizarPunto()
-                        muestra.invalidate()
-                    }
-                    val medidas = LinearLayout.LayoutParams(-1, dp(110))
-                    medidas.topMargin = dp(4)
-                    panel.addView(espectro, medidas)
-                }
-                else -> {
-                    val hsv = FloatArray(3)
-                    Color.colorToHSV(Ajustes.color, hsv)
-                    var tono = hsv[0].toInt()
-                    var claridad = if (hsv[2] < 1f) (hsv[2] * 50).toInt() else (50 + (1 - hsv[1]) * 50).toInt()
-                    fun calcularColor() {
-                        val nuevo = if (claridad < 50) {
-                            floatArrayOf(tono.toFloat(), 1f, claridad / 50f)
-                        } else {
-                            floatArrayOf(tono.toFloat(), 1f - (claridad - 50) / 50f, 1f)
-                        }
-                        Ajustes.color = Color.HSVToColor(nuevo)
-                        actualizarPunto()
-                        muestra.invalidate()
-                    }
-                    panel.addView(deslizador("Tono", 0, 360, tono) { tono = it; calcularColor() })
-                    panel.addView(deslizador("Claridad", 0, 100, claridad) { claridad = it; calcularColor() })
-                }
-            }
+            agregarColor({ Ajustes.color }, { c ->
+                Ajustes.color = c
+                actualizarPunto()
+                muestra.invalidate()
+            }, { llenarPanel() })
 
             val minA = if (h == 1) 10 else 1
             val maxA = if (h == 1) 90 else 24
@@ -334,7 +358,7 @@ class MainActivity : Activity() {
             }
             actualizarPunto()
             llenarPanel()
-            panel.visibility = if (panelAbierto) View.VISIBLE else View.GONE
+            panelScroll.visibility = if (panelAbierto) View.VISIBLE else View.GONE
         }
 
         // Barra flotante
@@ -414,9 +438,7 @@ class MainActivity : Activity() {
         val pantalla = columna()
         pantalla.addView(arriba)
         pantalla.addView(lienzo, LinearLayout.LayoutParams(-1, 0, 1f))
-        val medidasPanel = LinearLayout.LayoutParams(-1, -2)
-        medidasPanel.topMargin = dp(6)
-        pantalla.addView(panel, medidasPanel)
+        pantalla.addView(panelScroll, medidasPanel)
         val medidasBarra = LinearLayout.LayoutParams(-1, -2)
         medidasBarra.topMargin = dp(8)
         pantalla.addView(barra, medidasBarra)
@@ -482,7 +504,7 @@ class MainActivity : Activity() {
         c.setPadding(dp(24), dp(24), dp(24), dp(10))
         c.addView(encabezado(nombre), LinearLayout.LayoutParams(-1, -2))
         val campo = EditText(this)
-        campo.inputType = InputType.TYPE_CLASS_NUMBER
+        campo.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
         campo.setText("$actual")
         campo.textSize = 32f
         campo.gravity = Gravity.CENTER
@@ -576,12 +598,13 @@ class MainActivity : Activity() {
             "Opciones de cada herramienta" to "Toca la herramienta elegida (o el círculo de color) para ver sus opciones: color, grosor y opacidad. Toca el número junto a un deslizador para escribir un valor exacto. Las opciones se ocultan al empezar a dibujar.",
             "Borrador" to "Píxeles borra solo la parte por donde pasas. Trazos quita el trazo completo. Ajusta su tamaño con el deslizador.",
             "Regla" to "Toca la regla en la barra: las líneas salen rectas y se ajustan a ángulos de 15°. Tócala otra vez para quitarla.",
-            "Figuras perfectas" to "Dibuja una figura y, al terminar, deja el dedo quieto sin levantarlo: se corrige sola. Reconoce línea, círculo, óvalo, triángulo, cuadrado, rectángulo, rombo, pentágono, hexágono, octágono y estrella de 5 puntas. Para más figuras, toca Figuras (arriba) y elige una de la galería.",
-            "Zoom y moverte" to "Con dos dedos, pellizca para acercar o alejar y arrastra para moverte por toda la nota. En Papel → Restablecer vista vuelves al inicio.",
-            "Lazo" to "Elige el lazo, rodea lo que quieras y suelta. Arrastra la selección para moverla, pellizca con dos dedos para cambiar su tamaño, o usa el deslizador Tamaño. También puedes duplicarla o eliminarla. Toca fuera para quitar la selección.",
+            "Figuras perfectas" to "Dibuja una figura de un solo trazo y, al terminar, deja el dedo quieto sin levantarlo: se corrige sola. Reconoce línea, flecha, círculo, óvalo, triángulo, cuadrado, rectángulo, rombo, pentágono, hexágono, octágono y estrella de 5 puntas. Si sigues moviendo el dedo después de la corrección, se deshace y continúas dibujando. Para más figuras, toca Figuras (arriba) y elige una de la galería.",
+            "Zoom y moverte" to "Con dos dedos, pellizca para acercar o alejar y arrastra para moverte por toda la nota. Esto también funciona con algo seleccionado, siempre que los dedos estén fuera del recuadro punteado. En Papel → Restablecer vista vuelves al inicio.",
+            "Lazo" to "Elige el lazo, rodea lo que quieras y suelta. Arrastra la selección para moverla. Duplicar y Eliminar actúan sobre ella. Toca fuera con un dedo para quitar la selección.",
+            "Tamaño, giro y color de lo seleccionado" to "Con dos dedos sobre el recuadro punteado: pellizca para cambiar el tamaño y gira los dedos en direcciones opuestas para rotar. También puedes usar los deslizadores Tamaño y Girar, y las herramientas de color (cuadrícula, espectro y deslizadores).",
             "Escritura a texto" to "Rodea una línea escrita a mano con el lazo, pulsa A Texto y elige el idioma. Se reemplaza por texto digital (la primera vez necesita internet para descargar el idioma). Con el texto seleccionado puedes usar Negrita, Cursiva, Subrayado y elegir su tamaño en pt.",
             "Papel" to "Arriba, toca Papel para elegir hoja en blanco, con rayas, cuadrícula o puntos.",
-            "Deshacer y rehacer" to "Usa las flechas ↩ y ↪ de la barra. Borrar (arriba) limpia toda la nota, y también se puede deshacer."
+            "Deshacer y rehacer" to "Usa las flechas ↩ y ↪ de la barra, o toca dos veces rápido con dos dedos para deshacer. Borrar (arriba) limpia toda la nota, y también se puede deshacer."
         )
         for ((titulo, descripcion) in secciones) {
             val t = texto(titulo, 16f)
