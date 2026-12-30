@@ -349,6 +349,70 @@ object Figuras {
         )
     }
 
+    // Flecha de un solo trazo: un cuerpo largo y dos alas en V junto a la punta
+    private fun flecha(pts: List<PointF>, diag: Float): List<PointF>? {
+        val v = simplificar(pts, 0.05f * diag)
+        if (v.size < 4 || v.size > 8) return null
+        var mejor = 0
+        var largoMax = 0f
+        for (i in 0 until v.size - 1) {
+            val l = dist(v[i], v[i + 1])
+            if (l > largoMax) {
+                largoMax = l
+                mejor = i
+            }
+        }
+        if (largoMax < 0.5f * diag) return null
+        for (orden in 0..1) {
+            val cola = if (orden == 0) v[mejor] else v[mejor + 1]
+            val punta = if (orden == 0) v[mejor + 1] else v[mejor]
+            val ux = (punta.x - cola.x) / largoMax
+            val uy = (punta.y - cola.y) / largoMax
+            var alaA: PointF? = null
+            var alaB: PointF? = null
+            var valido = true
+            for (p in v) {
+                if (dist(p, cola) < 0.13f * largoMax || dist(p, punta) < 0.13f * largoMax) continue
+                val rx = p.x - cola.x
+                val ry = p.y - cola.y
+                val avance = (rx * ux + ry * uy) / largoMax
+                val lado = rx * (-uy) + ry * ux
+                val ala = dist(p, punta)
+                if (avance < 0.5f || avance > 0.99f || abs(lado) < 0.07f * largoMax || ala > 0.5f * largoMax) {
+                    valido = false
+                    break
+                }
+                if (lado > 0) {
+                    if (alaA != null) valido = false
+                    alaA = p
+                } else {
+                    if (alaB != null) valido = false
+                    alaB = p
+                }
+            }
+            val a1 = alaA
+            val a2 = alaB
+            if (!valido || a1 == null || a2 == null) continue
+
+            var ang = Math.toDegrees(atan2((punta.y - cola.y).toDouble(), (punta.x - cola.x).toDouble()))
+            val m = round(ang / 45.0) * 45.0
+            if (abs(ang - m) < 6.0) ang = m
+            val rad = Math.toRadians(ang)
+            val dx = cos(rad).toFloat()
+            val dy = sin(rad).toFloat()
+            val fin = PointF(cola.x + largoMax * dx, cola.y + largoMax * dy)
+            val ala = ((dist(a1, punta) + dist(a2, punta)) / 2f).coerceIn(0.12f * largoMax, 0.3f * largoMax)
+            fun ladoDe(grados: Double): PointF {
+                val c = cos(grados).toFloat()
+                val s = sin(grados).toFloat()
+                return PointF(fin.x + ala * (-dx * c + dy * s), fin.y + ala * (-dx * s - dy * c))
+            }
+            val abre = Math.toRadians(28.0)
+            return listOf(PointF(cola.x, cola.y), fin, ladoDe(abre), PointF(fin.x, fin.y), ladoDe(-abre))
+        }
+        return null
+    }
+    
     // Devuelve la figura perfecta, o null si no parece ninguna
     fun reconocer(pts: List<PointF>, minimo: Float): List<PointF>? {
         if (pts.size < 10) return null
@@ -369,7 +433,7 @@ object Figuras {
         val h = aba - arr
         val diag = hypot(w, h)
         if (diag < minimo) return null
-        if (dist(pts.first(), pts.last()) > 0.2f * diag) return lineaRecta(pts, largo)
+        if (dist(pts.first(), pts.last()) > 0.2f * diag) return flecha(pts, diag) ?: lineaRecta(pts, largo)
 
         var v = simplificar(pts, 0.04f * diag).toMutableList()
         if (v.size > 1 && dist(v.first(), v.last()) < 0.2f * diag) v.removeAt(v.size - 1)
