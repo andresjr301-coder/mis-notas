@@ -3,6 +3,7 @@ package com.drew.misnotas
 import android.app.Activity
 import android.app.Dialog
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -96,6 +97,9 @@ class MainActivity : Activity() {
 
     private fun abrir(nota: File) {
         abierta = nota
+        val horizontal = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val altoPantalla = resources.displayMetrics.heightPixels
+        val anchoPantalla = resources.displayMetrics.widthPixels
         val lienzo = Lienzo(this, nota)
 
         val paleta = listOf(
@@ -104,17 +108,19 @@ class MainActivity : Activity() {
             Color.rgb(0, 199, 190), Color.rgb(0, 122, 255), Color.rgb(88, 86, 214),
             Color.rgb(175, 82, 222), Color.rgb(255, 45, 85), Color.rgb(162, 132, 94)
         )
+
+        // El menú de opciones mide como máximo 1/4 de la pantalla (en horizontal, un panel lateral)
         val panel = columna()
         panel.setPadding(dp(12), dp(8), dp(12), dp(8))
-        val panelScroll = ScrollView(this)
+        val maximo = if (horizontal) (altoPantalla * 0.8f).toInt() else (altoPantalla * 0.25f).toInt()
+        val panelScroll = PanelAcotado(this, maximo)
         panelScroll.visibility = View.GONE
         panelScroll.background = GradientDrawable().apply {
             setColor(Color.WHITE)
             cornerRadius = dp(14).toFloat()
+            setStroke(dp(1), Color.rgb(225, 225, 232))
         }
         panelScroll.addView(panel)
-        val medidasPanel = LinearLayout.LayoutParams(-1, -2)
-        medidasPanel.topMargin = dp(6)
 
         val muestra = Muestra(this)
         val punto = View(this)
@@ -154,7 +160,7 @@ class MainActivity : Activity() {
             barra.thumbTintList = ColorStateList.valueOf(amarillo)
             barra.progressBackgroundTintList = ColorStateList.valueOf(Color.rgb(222, 222, 228))
             barra.max = tope - minimo
-            barra.progress = valor - minimo
+            barra.progress = valor.coerceIn(minimo, tope) - minimo
             barra.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, deUsuario: Boolean) {
                     numero.text = "${p + minimo}$unidad"
@@ -171,7 +177,7 @@ class MainActivity : Activity() {
                 }
             }
             val linea = fila()
-            linea.addView(texto(titulo, 14f, Color.GRAY), LinearLayout.LayoutParams(dp(80), -2))
+            linea.addView(texto(titulo, 14f, Color.GRAY), LinearLayout.LayoutParams(dp(84), -2))
             linea.addView(barra, LinearLayout.LayoutParams(0, -2, 1f))
             linea.addView(numero, LinearLayout.LayoutParams(dp(64), -2))
             return linea
@@ -241,26 +247,31 @@ class MainActivity : Activity() {
             panel.removeAllViews()
             circulos.clear()
             val h = Ajustes.herramienta
-            val seleccionado = h == 4 && lienzo.haySeleccion
-            medidasPanel.height = if (seleccionado) (resources.displayMetrics.heightPixels * 0.36f).toInt() else -2
-            panelScroll.layoutParams = medidasPanel
 
             if (h == 4) { // lazo
                 if (lienzo.haySeleccion) {
                     val acciones = fila()
                     acciones.gravity = Gravity.CENTER
-                    acciones.addView(boton("Duplicar") { lienzo.duplicarSeleccion() })
-                    acciones.addView(boton("Eliminar") { lienzo.eliminarSeleccion() })
-                    acciones.addView(boton("A Texto") {
-                        menuTexto("Idioma de la escritura", listOf("Español", "English")) { i ->
-                            lienzo.convertirSeleccionATexto(if (i == 0) "es" else "en-US") { mensaje ->
-                                Toast.makeText(this, mensaje, Toast.LENGTH_SHORT).show()
+                    acciones.addView(boton("Duplicar", tam = 15f) { lienzo.duplicarSeleccion() })
+                    acciones.addView(boton("Eliminar", tam = 15f) { lienzo.eliminarSeleccion() })
+                    if (lienzo.haySeleccionTrazos) {
+                        acciones.addView(boton("A Texto", tam = 15f) {
+                            menuTexto("Idioma de la escritura", listOf("Español", "English")) { i ->
+                                lienzo.convertirSeleccionATexto(if (i == 0) "es" else "en-US") { mensaje ->
+                                    Toast.makeText(this, mensaje, Toast.LENGTH_SHORT).show()
+                                }
                             }
-                        }
-                    })
+                        })
+                    }
+                    if (lienzo.haySeleccionTexto) {
+                        acciones.addView(boton("Editar", tam = 15f) {
+                            pedirTexto(lienzo.textoSeleccionado() ?: "") { lienzo.editarTexto(it) }
+                        })
+                    }
                     panel.addView(acciones)
 
-                    panel.addView(deslizador("Tamaño", 25, 300, 100, "%",
+                    // Los valores se leen del elemento, así el deslizador y el número coinciden con lo que ves
+                    panel.addView(deslizador("Tamaño", 10, 500, lienzo.escalaSeleccionPct(), "%",
                         inicio = { lienzo.iniciarCambio() },
                         fin = {
                             lienzo.terminarCambio()
@@ -268,7 +279,7 @@ class MainActivity : Activity() {
                         }
                     ) { lienzo.escalarSeleccion(it) })
 
-                    panel.addView(deslizador("Girar", -180, 180, 0, "°",
+                    panel.addView(deslizador("Girar", -180, 180, lienzo.anguloSeleccion(), "°",
                         inicio = { lienzo.iniciarCambio() },
                         fin = {
                             lienzo.terminarCambio()
@@ -297,10 +308,21 @@ class MainActivity : Activity() {
                             estilos.addView(t)
                         }
                         panel.addView(estilos)
-                        panel.addView(deslizador("Letra", 8, 120, lienzo.tamanoTextoPt(), " pt",
+                        panel.addView(deslizador("Letra", 6, 120, lienzo.tamanoTextoPt(), " pt",
+                            inicio = { lienzo.iniciarCambio() },
+                            fin = {
+                                lienzo.terminarCambio()
+                                panelScroll.post { llenarPanel() }
+                            }
+                        ) { lienzo.tamanoTexto(it) })
+                        panel.addView(deslizador("Interlineado", 80, 300, lienzo.interlineadoPct(), "%",
                             inicio = { lienzo.iniciarCambio() },
                             fin = { lienzo.terminarCambio() }
-                        ) { lienzo.tamanoTexto(it) })
+                        ) { lienzo.ajustarInterlineado(it) })
+                        panel.addView(deslizador("Interletrado", -10, 50, lienzo.interletradoPct(), "%",
+                            inicio = { lienzo.iniciarCambio() },
+                            fin = { lienzo.terminarCambio() }
+                        ) { lienzo.ajustarInterletrado(it) })
                     }
 
                     val etiquetaColor = texto("Color", 14f, Color.GRAY)
@@ -308,7 +330,7 @@ class MainActivity : Activity() {
                     panel.addView(etiquetaColor)
                     agregarColor({ lienzo.colorSeleccion() }, { c -> lienzo.colorearSeleccion(c) }, { llenarPanel() })
                 } else {
-                    panel.addView(texto("Dibuja un círculo alrededor de lo que quieras mover", 14f, Color.GRAY))
+                    panel.addView(texto("Rodea con un círculo, o toca, lo que quieras mover", 14f, Color.GRAY))
                 }
                 return
             }
@@ -412,8 +434,9 @@ class MainActivity : Activity() {
 
         // Fila de arriba
         val arriba = fila()
-        arriba.addView(boton("‹ Notas", tam = 16f) { lista() }, LinearLayout.LayoutParams(0, -2, 1f))
-        arriba.addView(boton("Figuras", tam = 16f) {
+        val medidasNotas = if (horizontal) LinearLayout.LayoutParams(-2, -2) else LinearLayout.LayoutParams(0, -2, 1f)
+        arriba.addView(boton("‹ Notas", tam = 15f) { lista() }, medidasNotas)
+        arriba.addView(boton("Figuras", tam = 15f) {
             mostrarFiguras { id ->
                 Ajustes.herramienta = 4
                 lienzo.insertarFigura(id)
@@ -421,8 +444,16 @@ class MainActivity : Activity() {
                 refrescar()
             }
         })
-        arriba.addView(boton("Papel", tam = 16f) { mostrarPapel(lienzo) })
-        arriba.addView(boton("Borrar", tam = 16f) {
+        arriba.addView(boton("Aa", tam = 15f) {
+            pedirTexto("") { s ->
+                Ajustes.herramienta = 4
+                lienzo.nuevoTexto(s)
+                panelAbierto = true
+                refrescar()
+            }
+        })
+        arriba.addView(boton("Papel", tam = 15f) { mostrarPapel(lienzo) })
+        arriba.addView(boton("Borrar", tam = 15f) {
             confirmar("¿Borrar todo el dibujo?") { lienzo.borrar() }
         })
 
@@ -433,16 +464,41 @@ class MainActivity : Activity() {
             }
         }
         lienzo.alCambiarSeleccion = { llenarPanel() }
+        lienzo.alPedirEdicion = {
+            pedirTexto(lienzo.textoSeleccionado() ?: "") { lienzo.editarTexto(it) }
+        }
         refrescar()
 
-        val pantalla = columna()
-        pantalla.addView(arriba)
-        pantalla.addView(lienzo, LinearLayout.LayoutParams(-1, 0, 1f))
-        pantalla.addView(panelScroll, medidasPanel)
-        val medidasBarra = LinearLayout.LayoutParams(-1, -2)
-        medidasBarra.topMargin = dp(8)
-        pantalla.addView(barra, medidasBarra)
-        mostrar(pantalla)
+        if (horizontal) {
+            // Modo horizontal: el lienzo ocupa todo y lo demás flota encima
+            val raiz = FrameLayout(this)
+            raiz.addView(lienzo, FrameLayout.LayoutParams(-1, -1))
+            arriba.background = GradientDrawable().apply {
+                setColor(Color.argb(235, 255, 255, 255))
+                cornerRadius = dp(20).toFloat()
+            }
+            val pArriba = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START)
+            pArriba.setMargins(dp(8), dp(8), 0, 0)
+            raiz.addView(arriba, pArriba)
+            val pBarra = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            pBarra.bottomMargin = dp(8)
+            raiz.addView(barra, pBarra)
+            val pPanel = FrameLayout.LayoutParams((anchoPantalla * 0.4f).toInt(), -2, Gravity.END or Gravity.CENTER_VERTICAL)
+            pPanel.rightMargin = dp(8)
+            raiz.addView(panelScroll, pPanel)
+            mostrar(raiz, 0)
+        } else {
+            val pantalla = columna()
+            pantalla.addView(arriba)
+            pantalla.addView(lienzo, LinearLayout.LayoutParams(-1, 0, 1f))
+            val medidasPanel = LinearLayout.LayoutParams(-1, -2)
+            medidasPanel.topMargin = dp(6)
+            pantalla.addView(panelScroll, medidasPanel)
+            val medidasBarra = LinearLayout.LayoutParams(-1, -2)
+            medidasBarra.topMargin = dp(8)
+            pantalla.addView(barra, medidasBarra)
+            mostrar(pantalla)
+        }
     }
 
     // ---------- Ventanas redondeadas ----------
@@ -458,7 +514,8 @@ class MainActivity : Activity() {
         caja.addView(contenido)
         v.setContentView(caja)
         v.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        v.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)
+        val ancho = minOf((resources.displayMetrics.widthPixels * 0.88f).toInt(), dp(460))
+        v.window?.setLayout(ancho, WindowManager.LayoutParams.WRAP_CONTENT)
         return v
     }
 
@@ -532,6 +589,38 @@ class MainActivity : Activity() {
         campo.requestFocus()
     }
 
+    // Editor de texto con el teclado del celular (varias líneas)
+    private fun pedirTexto(inicial: String, alAceptar: (String) -> Unit) {
+        val c = columna()
+        c.setPadding(dp(22), dp(22), dp(22), dp(10))
+        c.addView(encabezado("Texto"), LinearLayout.LayoutParams(-1, -2))
+        val campo = EditText(this)
+        campo.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        campo.setText(inicial)
+        campo.setSelection(inicial.length)
+        campo.minLines = 3
+        campo.maxLines = 8
+        campo.textSize = 17f
+        campo.gravity = Gravity.TOP or Gravity.START
+        campo.backgroundTintList = ColorStateList.valueOf(amarillo)
+        c.addView(campo, LinearLayout.LayoutParams(-1, -2))
+        val v = ventana(c)
+        val botones = fila()
+        botones.addView(boton("Cancelar", centro = true) { v.dismiss() }, LinearLayout.LayoutParams(0, -2, 1f))
+        botones.addView(boton("Aceptar", centro = true) {
+            val s = campo.text.toString()
+            v.dismiss()
+            alAceptar(s)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val m = LinearLayout.LayoutParams(-1, -2)
+        m.topMargin = dp(12)
+        c.addView(botones, m)
+        v.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        v.show()
+        campo.requestFocus()
+    }
+
     private fun mostrarPapel(lienzo: Lienzo) {
         val c = columna()
         c.setPadding(dp(16), dp(22), dp(16), dp(12))
@@ -582,7 +671,8 @@ class MainActivity : Activity() {
         }
         val desplazable = ScrollView(this)
         desplazable.addView(rejilla)
-        c.addView(desplazable, LinearLayout.LayoutParams(-1, dp(340)))
+        val alto = minOf(dp(340), (resources.displayMetrics.heightPixels * 0.55f).toInt())
+        c.addView(desplazable, LinearLayout.LayoutParams(-1, alto))
         v.show()
     }
 
@@ -594,16 +684,19 @@ class MainActivity : Activity() {
         val cuerpo = columna()
         val secciones = listOf(
             "Notas" to "Toca ✎ Nueva para crear una nota y toca una nota para abrirla. Mantén presionada una nota para eliminarla. Todo se guarda solo.",
-            "Dibujar" to "Con un dedo dibujas con la herramienta elegida en la barra de abajo: pluma, marcador o lápiz.",
-            "Opciones de cada herramienta" to "Toca la herramienta elegida (o el círculo de color) para ver sus opciones: color, grosor y opacidad. Toca el número junto a un deslizador para escribir un valor exacto. Las opciones se ocultan al empezar a dibujar.",
-            "Borrador" to "Píxeles borra solo la parte por donde pasas. Trazos quita el trazo completo. Ajusta su tamaño con el deslizador.",
+            "Dibujar" to "Con un dedo dibujas con la herramienta elegida en la barra de abajo: pluma, marcador o lápiz. Solo se dibuja dentro de la hoja.",
+            "Opciones de cada herramienta" to "Toca la herramienta elegida (o el círculo de color) para ver sus opciones: color, grosor y opacidad. Toca el número junto a un deslizador para escribir un valor exacto. Las opciones se ocultan al empezar a dibujar y se pueden deslizar si son muchas.",
+            "Borrador" to "Píxeles borra solo la parte por donde pasas, y en un texto borra letra por letra. Trazos quita el elemento completo. Ajusta su tamaño con el deslizador.",
             "Regla" to "Toca la regla en la barra: las líneas salen rectas y se ajustan a ángulos de 15°. Tócala otra vez para quitarla.",
             "Figuras perfectas" to "Dibuja una figura de un solo trazo y, al terminar, deja el dedo quieto sin levantarlo: se corrige sola. Reconoce línea, flecha, círculo, óvalo, triángulo, cuadrado, rectángulo, rombo, pentágono, hexágono, octágono y estrella de 5 puntas. Si sigues moviendo el dedo después de la corrección, se deshace y continúas dibujando. Para más figuras, toca Figuras (arriba) y elige una de la galería.",
-            "Zoom y moverte" to "Con dos dedos, pellizca para acercar o alejar y arrastra para moverte por toda la nota. Esto también funciona con algo seleccionado, siempre que los dedos estén fuera del recuadro punteado. En Papel → Restablecer vista vuelves al inicio.",
-            "Lazo" to "Elige el lazo, rodea lo que quieras y suelta. Arrastra la selección para moverla. Duplicar y Eliminar actúan sobre ella. Toca fuera con un dedo para quitar la selección.",
-            "Tamaño, giro y color de lo seleccionado" to "Con dos dedos sobre el recuadro punteado: pellizca para cambiar el tamaño y gira los dedos en direcciones opuestas para rotar. También puedes usar los deslizadores Tamaño y Girar, y las herramientas de color (cuadrícula, espectro y deslizadores).",
-            "Escritura a texto" to "Rodea una línea escrita a mano con el lazo, pulsa A Texto y elige el idioma. Se reemplaza por texto digital (la primera vez necesita internet para descargar el idioma). Con el texto seleccionado puedes usar Negrita, Cursiva, Subrayado y elegir su tamaño en pt.",
+            "Zoom y moverte" to "Con dos dedos, pellizca para acercar o alejar (puedes alejar sin límite) y arrastra para moverte por toda la nota. Esto también funciona con algo seleccionado, siempre que los dedos estén fuera del recuadro punteado. En Papel → Restablecer vista vuelves al inicio.",
+            "Ampliar la hoja" to "La hoja tiene un límite. Para hacerla más grande, mantén presionado 2 segundos cerca de su borde derecho o inferior (donde está la muesca gris) y arrastra. Vibra y la muesca se pone amarilla cuando está lista.",
+            "Lazo" to "Elige el lazo y rodea lo que quieras, o toca un elemento para seleccionarlo. Arrástralo para moverlo. Duplicar y Eliminar actúan sobre la selección. Toca fuera para quitarla.",
+            "Tamaño, giro y color de lo seleccionado" to "Con dos dedos sobre el recuadro punteado: pellizca para cambiar el tamaño y gira los dedos en direcciones opuestas para rotar. También puedes usar los deslizadores Tamaño y Girar, que muestran el valor real, y las herramientas de color.",
+            "Escritura a texto" to "Rodea tu escritura con el lazo (puede tener varias líneas), pulsa A Texto y elige el idioma. Se reemplaza por un cuadro de texto de 12 pt. La primera vez necesita internet para descargar el idioma.",
+            "Escribir y editar texto" to "Toca Aa (arriba) para escribir texto nuevo con el teclado. Para editar uno, selecciónalo y pulsa Editar, o tócalo otra vez estando seleccionado. Con el texto seleccionado puedes usar Negrita, Cursiva, Subrayado y ajustar Letra (pt), Interlineado e Interletrado.",
             "Papel" to "Arriba, toca Papel para elegir hoja en blanco, con rayas, cuadrícula o puntos.",
+            "Modo horizontal" to "Gira el celular: el lienzo ocupa toda la pantalla y los botones, la barra de herramientas y las opciones flotan encima.",
             "Deshacer y rehacer" to "Usa las flechas ↩ y ↪ de la barra, o toca dos veces rápido con dos dedos para deshacer. Borrar (arriba) limpia toda la nota, y también se puede deshacer."
         )
         for ((titulo, descripcion) in secciones) {
@@ -638,13 +731,13 @@ class MainActivity : Activity() {
 
     private fun boton(t: String, tam: Float = 17f, centro: Boolean = false, accion: () -> Unit) =
         texto(t, tam, amarillo).apply {
-            setPadding(dp(10), dp(12), dp(10), dp(12))
+            setPadding(dp(8), dp(12), dp(8), dp(12))
             if (centro) gravity = Gravity.CENTER
             setOnClickListener { accion() }
         }
 
-    private fun mostrar(contenido: LinearLayout) {
-        contenido.setPadding(dp(16), dp(8), dp(16), dp(8))
+    private fun mostrar(contenido: View, relleno: Int = 16) {
+        contenido.setPadding(dp(relleno), dp(if (relleno > 0) 8 else 0), dp(relleno), dp(if (relleno > 0) 8 else 0))
         val marco = FrameLayout(this)
         marco.fitsSystemWindows = true
         marco.setBackgroundColor(fondo)
